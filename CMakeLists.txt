@@ -8,10 +8,19 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Find Qt6 components
-find_package(Qt6 REQUIRED COMPONENTS Core Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Core Widgets Concurrent)
 
 # Qt standard project setup
 qt_standard_project_setup(REQUIRES 6.5)
+
+# Core (GUI-free) library: index, scanners, cache. Shared by the app, tests and benchmark.
+add_library(qtexplorer_core STATIC
+    fileindex.h fileindex.cpp
+)
+target_include_directories(qtexplorer_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(qtexplorer_core PUBLIC Qt6::Core Qt6::Concurrent)
+target_compile_features(qtexplorer_core PUBLIC cxx_std_17)
+set_target_properties(qtexplorer_core PROPERTIES AUTOMOC ON)
 
 # Create executable with source files
 qt_add_executable(appQtExplorer
@@ -54,6 +63,7 @@ target_link_libraries(appQtExplorer
     PRIVATE
         Qt6::Core
         Qt6::Widgets
+        qtexplorer_core
 )
 
 # Compiler-specific options
@@ -124,3 +134,10 @@ set_target_properties(appQtExplorer PROPERTIES
     AUTOUIC ON
     AUTORCC ON
 )
+
+# Unit tests (ctest)
+option(QTEXPLORER_BUILD_TESTS "Build unit tests" ON)
+if(QTEXPLORER_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
