@@ -7,9 +7,7 @@ project(QtExplorer VERSION 0.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Find Qt6 components - Changed from Quick to Widgets!
-find_package(Qt6 REQUIRED COMPONENTS Core Widgets)
-find_package(Qt6 REQUIRED COMPONENTS Core Widgets)
+# Find Qt6 components
 find_package(Qt6 REQUIRED COMPONENTS Core Widgets)
 
 # Qt standard project setup
@@ -18,8 +16,8 @@ qt_standard_project_setup(REQUIRES 6.5)
 # Create executable with source files
 qt_add_executable(appQtExplorer
     main.cpp
-    MainWindow.cpp
-    MainWindow.h
+    mainwindow.cpp
+    mainwindow.h
     filesystemmodel.h filesystemmodel.cpp
     directorytreeview.h directorytreeview.cpp
     filelistview.h filelistview.cpp
@@ -51,14 +49,12 @@ set_target_properties(appQtExplorer PROPERTIES
     WIN32_EXECUTABLE TRUE
 )
 
-# Link Qt libraries - Changed from Quick to Widgets!
+# Link Qt libraries
 target_link_libraries(appQtExplorer
     PRIVATE
         Qt6::Core
         Qt6::Widgets
 )
-target_link_libraries(appQtExplorer PRIVATE Qt6::Core Qt6::Widgets)
-target_link_libraries(appQtExplorer PRIVATE Qt6::Core Qt6::Widgets)
 
 # Compiler-specific options
 target_compile_features(appQtExplorer PRIVATE cxx_std_17)
@@ -104,7 +100,7 @@ install(TARGETS appQtExplorer
 )
 
 # Optional: Install desktop file on Linux
-if(UNIX AND NOT APPLE)
+if(UNIX AND NOT APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/QtExplorer.desktop.in")
     # Create desktop entry for Linux
     configure_file(
         "${CMAKE_CURRENT_SOURCE_DIR}/QtExplorer.desktop.in"
@@ -122,7 +118,7 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(appQtExplorer PRIVATE QT_QML_DEBUG)
 endif()
 
-# Disable AutoMoc for now - will add back later when needed
+# Qt meta-object / resource tooling
 set_target_properties(appQtExplorer PROPERTIES
     AUTOMOC ON
     AUTOUIC ON

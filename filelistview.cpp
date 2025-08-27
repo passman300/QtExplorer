@@ -1,4 +1,4 @@
-#include "FileListView.h"
+#include "filelistview.h"
 #include <QMouseEvent>
 #include <QKeyEvent>
 #include <QDragEnterEvent>
@@ -15,6 +15,94 @@
 #include <QPainter>
 #include <QDateTime>
 #include <QFileIconProvider>
+
+// Custom delegate to show name and metadata on two lines
+class FileItemDelegate : public QStyledItemDelegate {
+public:
+    FileItemDelegate(QFileSystemModel *model, QObject *parent = nullptr)
+        : QStyledItemDelegate(parent), m_model(model) {}
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+        if (!m_model) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+
+        painter->save();
+
+        QRect rect = option.rect;
+        // Draw background
+        QStyleOptionViewItem opt(option);
+        initStyleOption(&opt, index);
+        opt.text = ""; // we'll draw text ourselves
+        opt.widget->style()->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
+
+        // Get file info
+        QFileInfo info = m_model->fileInfo(index);
+
+        // Icon
+        QIcon icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
+        QSize iconSize = QSize(32, 32);
+        QRect iconRect = QRect(rect.left() + 4, rect.top() + (rect.height() - iconSize.height())/2, iconSize.width(), iconSize.height());
+        icon.paint(painter, iconRect, Qt::AlignCenter);
+
+        // Text area
+        int x = iconRect.right() + 8;
+        int w = rect.width() - (x - rect.left()) - 8;
+        QRect nameRect(x, rect.top() + 4, w, rect.height()/2 - 4);
+        QRect metaRect(x, rect.top() + rect.height()/2, w, rect.height()/2 - 6);
+
+        // Filename
+        QFont nameFont = option.font;
+        nameFont.setBold(true);
+        painter->setFont(nameFont);
+        painter->setPen(option.palette.color(QPalette::Text));
+        QString displayName = info.fileName();
+        painter->drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter, elideText(painter, displayName, w));
+
+        // Metadata: type • size • modified
+        QFont metaFont = option.font;
+        metaFont.setPointSize(metaFont.pointSize() - 1);
+        painter->setFont(metaFont);
+        painter->setPen(option.palette.color(QPalette::Mid));
+
+        QString type = m_model->type(index);
+        QString size = info.isDir() ? QStringLiteral("") : humanReadableSize(info.size());
+        QString modified = QLocale().toString(info.lastModified(), QLocale::ShortFormat);
+
+        QStringList parts;
+        if (!type.isEmpty()) parts << type;
+        if (!size.isEmpty()) parts << size;
+        if (!modified.isEmpty()) parts << modified;
+
+        QString meta = parts.join("  •  ");
+        painter->drawText(metaRect, Qt::AlignLeft | Qt::AlignVCenter, elideText(painter, meta, w));
+
+        painter->restore();
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+        Q_UNUSED(index);
+        return QSize(option.rect.width(), 48);
+    }
+
+private:
+    QFileSystemModel *m_model;
+
+    static QString humanReadableSize(qint64 bytes) {
+        if (bytes < 1024) return QString::number(bytes) + " B";
+        static const char *sizes[] = {"KB", "MB", "GB", "TB"};
+        double s = bytes / 1024.0;
+        int i = 0;
+        while (s >= 1024.0 && i < 3) { s /= 1024.0; ++i; }
+        return QString::asprintf("%.1f %s", s, sizes[i]);
+    }
+
+    static QString elideText(QPainter *painter, const QString &text, int width) {
+        QFontMetrics fm(painter->font());
+        return fm.elidedText(text, Qt::ElideRight, width);
+    }
+};
 
 FileListView::FileListView(QWidget *parent)
     : QListView(parent)
@@ -302,91 +390,3 @@ void FileListView::createContextMenu(const QPoint &position)
 
     contextMenu.exec(mapToGlobal(position));
 }
-
-// Custom delegate to show name and metadata on two lines
-class FileItemDelegate : public QStyledItemDelegate {
-public:
-    FileItemDelegate(QFileSystemModel *model, QObject *parent = nullptr)
-        : QStyledItemDelegate(parent), m_model(model) {}
-
-    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
-        if (!m_model) {
-            QStyledItemDelegate::paint(painter, option, index);
-            return;
-        }
-
-        painter->save();
-
-        QRect rect = option.rect;
-        // Draw background
-        QStyleOptionViewItem opt(option);
-        initStyleOption(&opt, index);
-        opt.text = ""; // we'll draw text ourselves
-        opt.widget->style()->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
-
-        // Get file info
-        QFileInfo info = m_model->fileInfo(index);
-
-        // Icon
-        QIcon icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
-        QSize iconSize = QSize(32, 32);
-        QRect iconRect = QRect(rect.left() + 4, rect.top() + (rect.height() - iconSize.height())/2, iconSize.width(), iconSize.height());
-        icon.paint(painter, iconRect, Qt::AlignCenter);
-
-        // Text area
-        int x = iconRect.right() + 8;
-        int w = rect.width() - (x - rect.left()) - 8;
-        QRect nameRect(x, rect.top() + 4, w, rect.height()/2 - 4);
-        QRect metaRect(x, rect.top() + rect.height()/2, w, rect.height()/2 - 6);
-
-        // Filename
-        QFont nameFont = option.font;
-        nameFont.setBold(true);
-        painter->setFont(nameFont);
-        painter->setPen(option.palette.color(QPalette::Text));
-        QString displayName = info.fileName();
-        painter->drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter, elideText(painter, displayName, w));
-
-        // Metadata: type • size • modified
-        QFont metaFont = option.font;
-        metaFont.setPointSize(metaFont.pointSize() - 1);
-        painter->setFont(metaFont);
-        painter->setPen(option.palette.color(QPalette::Mid));
-
-        QString type = m_model->type(index);
-        QString size = info.isDir() ? QStringLiteral("") : humanReadableSize(info.size());
-        QString modified = info.lastModified().toString(Qt::DefaultLocaleShortDate);
-
-        QStringList parts;
-        if (!type.isEmpty()) parts << type;
-        if (!size.isEmpty()) parts << size;
-        if (!modified.isEmpty()) parts << modified;
-
-        QString meta = parts.join("  •  ");
-        painter->drawText(metaRect, Qt::AlignLeft | Qt::AlignVCenter, elideText(painter, meta, w));
-
-        painter->restore();
-    }
-
-    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override {
-        Q_UNUSED(index);
-        return QSize(option.rect.width(), 48);
-    }
-
-private:
-    QFileSystemModel *m_model;
-
-    static QString humanReadableSize(qint64 bytes) {
-        if (bytes < 1024) return QString::number(bytes) + " B";
-        static const char *sizes[] = {"KB", "MB", "GB", "TB"};
-        double s = bytes / 1024.0;
-        int i = 0;
-        while (s >= 1024.0 && i < 3) { s /= 1024.0; ++i; }
-        return QString::asprintf("%.1f %s", s, sizes[i]);
-    }
-
-    static QString elideText(QPainter *painter, const QString &text, int width) {
-        QFontMetrics fm(painter->font());
-        return fm.elidedText(text, Qt::ElideRight, width);
-    }
-};

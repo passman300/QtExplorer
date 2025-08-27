@@ -1,7 +1,7 @@
-#include "MainWindow.h"
-#include "FileSystemModel.h"
-#include "DirectoryTreeView.h"
-#include "FileListView.h"
+#include "mainwindow.h"
+#include "filesystemmodel.h"
+#include "directorytreeview.h"
+#include "filelistview.h"
 
 #include <QApplication>
 #include <QStandardPaths>

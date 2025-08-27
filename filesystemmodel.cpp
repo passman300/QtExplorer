@@ -1,4 +1,4 @@
-#include "FileSystemModel.h"
+#include "filesystemmodel.h"
 #include <QDir>
 #include <QFileInfo>
 #include <QDirIterator>

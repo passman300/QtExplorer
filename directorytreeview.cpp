@@ -1,4 +1,4 @@
-#include "DirectoryTreeView.h"
+#include "directorytreeview.h"
 #include <QMouseEvent>
 #include <QKeyEvent>
 #include <QHeaderView>
