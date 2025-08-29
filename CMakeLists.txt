@@ -16,6 +16,8 @@ qt_standard_project_setup(REQUIRES 6.5)
 # Core (GUI-free) library: index, scanners, cache. Shared by the app, tests and benchmark.
 add_library(qtexplorer_core STATIC
     fileindex.h fileindex.cpp
+    scancontrol.h
+    dirscanner.h dirscanner.cpp
 )
 target_include_directories(qtexplorer_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(qtexplorer_core PUBLIC Qt6::Core Qt6::Concurrent)
