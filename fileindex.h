@@ -88,6 +88,8 @@ public:
     // Raw access for the on-disk cache.
     const std::vector<Node> &nodes() const { return m_nodes; }
     const std::vector<char16_t> &pool() const { return m_pool; }
+    // Pre-finalize patching (e.g. sizes that live in NTFS extension records).
+    std::vector<Node> &mutableNodes() { return m_nodes; }
     static FileIndex fromRaw(std::vector<Node> nodes, std::vector<char16_t> pool,
                              QString rootPath, quint64 rootId, bool rootIdValid);
 
