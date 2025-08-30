@@ -20,6 +20,7 @@ add_library(qtexplorer_core STATIC
     dirscanner.h dirscanner.cpp
     mftparser.h mftparser.cpp
     mftscanner.h mftscanner.cpp
+    metadatacache.h metadatacache.cpp
 )
 target_include_directories(qtexplorer_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(qtexplorer_core PUBLIC Qt6::Core Qt6::Concurrent)
