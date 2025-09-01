@@ -21,10 +21,15 @@ add_library(qtexplorer_core STATIC
     mftparser.h mftparser.cpp
     mftscanner.h mftscanner.cpp
     metadatacache.h metadatacache.cpp
+    elevation.h elevation.cpp
+    indexer.h indexer.cpp
 )
 target_include_directories(qtexplorer_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(qtexplorer_core PUBLIC Qt6::Core Qt6::Concurrent)
 target_compile_features(qtexplorer_core PUBLIC cxx_std_17)
+if(WIN32)
+    target_link_libraries(qtexplorer_core PUBLIC shell32)
+endif()
 set_target_properties(qtexplorer_core PROPERTIES AUTOMOC ON)
 
 # Create executable with source files
