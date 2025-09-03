@@ -20,6 +20,7 @@ add_library(qtexplorer_core STATIC
     dirscanner.h dirscanner.cpp
     mftparser.h mftparser.cpp
     mftscanner.h mftscanner.cpp
+    treemaplayout.h treemaplayout.cpp
     metadatacache.h metadatacache.cpp
     elevation.h elevation.cpp
     indexer.h indexer.cpp
