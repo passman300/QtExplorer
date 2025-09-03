@@ -25,8 +25,8 @@ struct DirTask {
 class Walker
 {
 public:
-    Walker(ScanControl &control, int threads)
-        : m_control(control), m_threads(threads)
+    Walker(ScanControl &control, int threads, bool recursive)
+        : m_control(control), m_threads(threads), m_recursive(recursive)
     {
     }
 
@@ -93,6 +93,8 @@ private:
         DirTask task;
         while (pop(task)) {
             enumerate(task, chunk, found);
+            if (!m_recursive)
+                found.clear();
             finish(found);
         }
         m_cv.notify_all();
@@ -214,6 +216,7 @@ private:
 
     ScanControl &m_control;
     int m_threads;
+    bool m_recursive;
     std::mutex m_mutex;
     std::condition_variable m_cv;
     std::deque<DirTask> m_queue;
@@ -227,9 +230,9 @@ private:
 FileIndex scanDirectory(const QString &rootPath, ScanControl &control,
                         const DirScanOptions &options)
 {
-    int threads = options.threads;
+    int threads = options.recursive ? options.threads : 1;
     if (threads <= 0)
         threads = qBound(4, QThread::idealThreadCount() * 2, 16);
-    Walker walker(control, threads);
+    Walker walker(control, threads, options.recursive);
     return walker.run(rootPath);
 }

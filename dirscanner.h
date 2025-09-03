@@ -17,6 +17,7 @@
 // the hot loop takes no locks; the chunks are merged once at the end.
 struct DirScanOptions {
     int threads = 0; // 0 = pick automatically (IO bound, so more than cores)
+    bool recursive = true; // false: list only the entries directly inside the root
 };
 
 // Returns a finalized index rooted at 'rootPath'. If cancelled, the partial
