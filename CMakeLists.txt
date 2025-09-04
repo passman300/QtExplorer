@@ -41,6 +41,7 @@ qt_add_executable(appQtExplorer
     filesystemmodel.h filesystemmodel.cpp
     directorytreeview.h directorytreeview.cpp
     filelistview.h filelistview.cpp
+    treemapwidget.h treemapwidget.cpp
 )
 
 # Optional: Add resources (icons, images, etc.) - uncomment when needed
