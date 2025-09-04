@@ -8,7 +8,9 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Find Qt6 components
-find_package(Qt6 REQUIRED COMPONENTS Core Widgets Concurrent)
+find_package(Qt6 REQUIRED COMPONENTS Core Widgets Concurrent Multimedia MultimediaWidgets Svg SvgWidgets)
+# Qt PDF is optional: without it the preview panel shows a placeholder for PDFs.
+find_package(Qt6 QUIET OPTIONAL_COMPONENTS Pdf PdfWidgets)
 
 # Qt standard project setup
 qt_standard_project_setup(REQUIRES 6.5)
@@ -41,6 +43,7 @@ qt_add_executable(appQtExplorer
     filesystemmodel.h filesystemmodel.cpp
     directorytreeview.h directorytreeview.cpp
     filelistview.h filelistview.cpp
+    previewpanel.h previewpanel.cpp
     treemapwidget.h treemapwidget.cpp
 )
 
@@ -75,8 +78,19 @@ target_link_libraries(appQtExplorer
     PRIVATE
         Qt6::Core
         Qt6::Widgets
+        Qt6::Multimedia
+        Qt6::MultimediaWidgets
+        Qt6::Svg
+        Qt6::SvgWidgets
         qtexplorer_core
 )
+if(TARGET Qt6::PdfWidgets)
+    target_link_libraries(appQtExplorer PRIVATE Qt6::Pdf Qt6::PdfWidgets)
+    target_compile_definitions(appQtExplorer PRIVATE HAVE_QTPDF)
+    message(STATUS "Qt PDF found: PDF preview enabled")
+else()
+    message(STATUS "Qt PDF not found: PDF preview shows a placeholder")
+endif()
 
 # Compiler-specific options
 target_compile_features(appQtExplorer PRIVATE cxx_std_17)
