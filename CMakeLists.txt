@@ -43,6 +43,7 @@ qt_add_executable(appQtExplorer
     filesystemmodel.h filesystemmodel.cpp
     directorytreeview.h directorytreeview.cpp
     filelistview.h filelistview.cpp
+    chunkedfilemodel.h chunkedfilemodel.cpp
     previewpanel.h previewpanel.cpp
     treemapwidget.h treemapwidget.cpp
 )
