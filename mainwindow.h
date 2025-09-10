@@ -20,6 +20,8 @@
 class FileSystemModel;
 class DirectoryTreeView;
 class FileListView;
+class Indexer;
+struct IndexStats;
 
 class MainWindow : public QMainWindow
 {
@@ -42,6 +44,7 @@ private:
     void navigateToPath(const QString &path);
     void updateStatus(const QString &message = QString());
     void updateAddressBar(const QString &path);
+    void startIndexing(const QString &root, bool preferMft);
 
     // UI components - Main layout
     QSplitter *m_centralSplitter;
@@ -82,6 +85,8 @@ private:
 
     // Application state
     QString m_currentPath;
+    Indexer *m_indexer;
+    QString m_indexRoot;
 
 private slots:
     void onUpActionTriggered();

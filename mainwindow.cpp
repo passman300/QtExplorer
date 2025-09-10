@@ -2,6 +2,7 @@
 #include "filesystemmodel.h"
 #include "directorytreeview.h"
 #include "filelistview.h"
+#include "indexer.h"
 
 #include <QApplication>
 #include <QStandardPaths>
@@ -41,6 +42,7 @@ MainWindow::MainWindow(QWidget *parent)
     , m_listViewAction(nullptr)
     , m_showHiddenAction(nullptr)
     , m_currentPath("")
+    , m_indexer(new Indexer(this))
 {
     setupUI();
     createMenus();
@@ -313,7 +315,26 @@ void MainWindow::connectSignals()
         });
     }
 
+    // Indexing progress and results
+    connect(m_indexer, &Indexer::progress, this, [this](quint64 n) {
+        updateStatus(QStringLiteral("Indexing %1 ... %2 entries").arg(m_indexRoot).arg(n));
+    });
+    connect(m_indexer, &Indexer::cacheLoaded, this, [this](FileIndexPtr, IndexStats s) {
+        updateStatus(QStringLiteral("Loaded %1 cached entries in %2 ms, refreshing...")
+                         .arg(s.entries).arg(s.elapsedMs));
+    });
+    connect(m_indexer, &Indexer::finished, this, [this](FileIndexPtr, IndexStats s) {
+        updateStatus(QStringLiteral("Indexed %1 entries in %2 ms (%3)")
+                         .arg(s.entries).arg(s.elapsedMs).arg(s.method));
+    });
+    connect(m_indexer, &Indexer::failed, this, [this](const QString &msg) { updateStatus(msg); });
     // End of connectSignals
+}
+
+void MainWindow::startIndexing(const QString &root, bool preferMft)
+{
+    m_indexRoot = QDir::toNativeSeparators(root);
+    m_indexer->start(root, preferMft);
 }
 
 void MainWindow::navigateToPath(const QString &path)
