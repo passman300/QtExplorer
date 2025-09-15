@@ -28,7 +28,7 @@ class MainWindow : public QMainWindow
     Q_OBJECT
 
 public:
-    MainWindow(QWidget *parent = nullptr);
+    explicit MainWindow(const QString &mftDrive = QString(), QWidget *parent = nullptr);
     ~MainWindow();
 
 private:
@@ -65,6 +65,7 @@ private:
     QMenu *m_fileMenu;
     QMenu *m_editMenu;
     QMenu *m_viewMenu;
+    QMenu *m_indexMenu;
     QToolBar *m_mainToolBar;
 
     // Actions
@@ -89,6 +90,9 @@ private:
     QString m_indexRoot;
 
 private slots:
+    void onRescanTriggered();
+    void onFastIndexTriggered();
+    void onClearCacheTriggered();
     void onUpActionTriggered();
     void onNewFolderActionTriggered();
     void onRefreshActionTriggered();

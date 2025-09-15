@@ -3,6 +3,11 @@
 #include "directorytreeview.h"
 #include "filelistview.h"
 #include "indexer.h"
+#include "elevation.h"
+#include "metadatacache.h"
+
+#include <QMessageBox>
+#include <QTimer>
 
 #include <QApplication>
 #include <QStandardPaths>
@@ -12,7 +17,7 @@
 #include <QDesktopServices>
 #include <QUrl>
 
-MainWindow::MainWindow(QWidget *parent)
+MainWindow::MainWindow(const QString &mftDrive, QWidget *parent)
     : QMainWindow(parent)
     , m_centralSplitter(nullptr)
     , m_leftPanel(nullptr)
@@ -26,6 +31,7 @@ MainWindow::MainWindow(QWidget *parent)
     , m_fileMenu(nullptr)
     , m_editMenu(nullptr)
     , m_viewMenu(nullptr)
+    , m_indexMenu(nullptr)
     , m_mainToolBar(nullptr)
     , m_newFolderAction(nullptr)
     , m_copyAction(nullptr)
@@ -58,6 +64,15 @@ MainWindow::MainWindow(QWidget *parent)
 
     // Navigate to home directory initially
     navigateToPath(QStandardPaths::writableLocation(QStandardPaths::HomeLocation));
+
+    // Launched elevated by 'Fast Index (MFT)': index that drive straight away.
+    // Otherwise index the home folder; the cache makes repeat launches instant.
+    if (!mftDrive.isEmpty())
+        QTimer::singleShot(0, this, [this, mftDrive] { startIndexing(mftDrive + "/", true); });
+    else
+        QTimer::singleShot(0, this, [this] {
+            startIndexing(QStandardPaths::writableLocation(QStandardPaths::HomeLocation), false);
+        });
 }
 
 MainWindow::~MainWindow()
@@ -182,6 +197,18 @@ void MainWindow::createMenus()
     m_showHiddenAction = m_viewMenu->addAction("Show &Hidden Files");
     m_showHiddenAction->setCheckable(true);
     m_showHiddenAction->setStatusTip("Show hidden files and folders");
+
+    // Index Menu
+    m_indexMenu = menuBar()->addMenu("&Index");
+    QAction *rescan = m_indexMenu->addAction("&Rescan Current Folder");
+    rescan->setShortcut(Qt::CTRL | Qt::Key_R);
+    connect(rescan, &QAction::triggered, this, &MainWindow::onRescanTriggered);
+    QAction *fast = m_indexMenu->addAction("&Fast Index Drive (NTFS MFT)...");
+    fast->setStatusTip("Read the NTFS Master File Table directly; needs administrator rights");
+    connect(fast, &QAction::triggered, this, &MainWindow::onFastIndexTriggered);
+    m_indexMenu->addSeparator();
+    QAction *clear = m_indexMenu->addAction("&Clear Index Cache");
+    connect(clear, &QAction::triggered, this, &MainWindow::onClearCacheTriggered);
 }
 
 void MainWindow::createToolBars()
@@ -415,4 +442,38 @@ void MainWindow::onRefreshActionTriggered()
     // Refresh the current directory view
     navigateToPath(m_currentPath);
     updateStatus("Directory refreshed.");
+}
+
+void MainWindow::onRescanTriggered()
+{
+    startIndexing(m_currentPath, false);
+}
+
+void MainWindow::onFastIndexTriggered()
+{
+    const QString drive = m_currentPath.left(2);
+    if (drive.size() < 2 || drive[1] != QLatin1Char(':')) {
+        updateStatus("Fast indexing needs a Windows drive path (e.g. C:).");
+        return;
+    }
+    if (Elevation::isElevated()) {
+        startIndexing(drive + "/", true);
+        return;
+    }
+    const auto answer = QMessageBox::question(
+        this, "Administrator rights needed",
+        QString("Reading the NTFS Master File Table of %1 needs administrator rights.\n\n"
+                "Restart Qt Explorer elevated to index the whole drive?").arg(drive));
+    if (answer != QMessageBox::Yes)
+        return;
+    if (Elevation::relaunchElevated({"--mft", drive}))
+        close();
+    else
+        updateStatus("Elevation was cancelled; using the regular scanner instead.");
+}
+
+void MainWindow::onClearCacheTriggered()
+{
+    MetadataCache::removeAll();
+    updateStatus("Index cache cleared.");
 }
