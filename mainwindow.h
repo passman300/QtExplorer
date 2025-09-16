@@ -20,6 +20,7 @@
 class FileSystemModel;
 class DirectoryTreeView;
 class FileListView;
+class ChunkedFileModel;
 class Indexer;
 struct IndexStats;
 
@@ -53,6 +54,7 @@ private:
 
     // Custom views and models
     FileSystemModel *m_fileSystemModel;
+    ChunkedFileModel *m_listModel;
     DirectoryTreeView *m_directoryTree;
     FileListView *m_fileList;
 

@@ -3,6 +3,7 @@
 #include "directorytreeview.h"
 #include "filelistview.h"
 #include "indexer.h"
+#include "chunkedfilemodel.h"
 #include "elevation.h"
 #include "metadatacache.h"
 
@@ -23,6 +24,7 @@ MainWindow::MainWindow(const QString &mftDrive, QWidget *parent)
     , m_leftPanel(nullptr)
     , m_rightPanel(nullptr)
     , m_fileSystemModel(nullptr)
+    , m_listModel(nullptr)
     , m_directoryTree(nullptr)
     , m_fileList(nullptr)
     , m_addressBar(nullptr)
@@ -267,8 +269,9 @@ void MainWindow::setupComponents()
     }
 
     // Create file list
+    m_listModel = new ChunkedFileModel(this);
     m_fileList = new FileListView(m_rightPanel);
-    m_fileList->setFileSystemModel(m_fileSystemModel);
+    m_fileList->setChunkedModel(m_listModel);
     m_fileList->setCurrentViewMode(FileListView::IconView);
 
     // Add file list to right panel layout
@@ -311,17 +314,16 @@ void MainWindow::connectSignals()
     }
 
     // Open files/folders from the file list (activated/double-click)
-    if (m_fileList && m_fileSystemModel) {
+    if (m_fileList && m_listModel) {
         connect(m_fileList, &QListView::activated, this, [this](const QModelIndex &index) {
-            if (!index.isValid() || !m_fileSystemModel) return;
-            QFileInfo info = m_fileSystemModel->fileInfo(index);
-            QString path = info.absoluteFilePath();
-            if (info.isDir()) {
+            if (!index.isValid()) return;
+            const QString path = m_listModel->pathAt(index);
+            if (m_listModel->isDirAt(index))
                 navigateToPath(path);
-            } else {
+            else
                 QDesktopServices::openUrl(QUrl::fromLocalFile(path));
-            }
         });
+        connect(m_listModel, &ChunkedFileModel::directoryLoaded, this, [this] { updateStatus(); });
     }
 
     // View mode actions
@@ -339,6 +341,7 @@ void MainWindow::connectSignals()
     if (m_showHiddenAction && m_fileSystemModel) {
         connect(m_showHiddenAction, &QAction::toggled, this, [this](bool checked) {
             if (m_fileSystemModel) m_fileSystemModel->setShowHiddenFiles(checked);
+            if (m_listModel) m_listModel->setShowHidden(checked);
         });
     }
 
@@ -398,8 +401,8 @@ void MainWindow::updateStatus(const QString &message)
         return;
     }
 
-    int fileCount = m_fileSystemModel->getFileCount(m_currentPath);
-    int dirCount = m_fileSystemModel->getDirectoryCount(m_currentPath);
+    int fileCount = m_listModel ? m_listModel->fileCount() : 0;
+    int dirCount = m_listModel ? m_listModel->folderCount() : 0;
     int totalItems = fileCount + dirCount;
 
     QString status = QString("%1 items (%2 folders, %3 files)")

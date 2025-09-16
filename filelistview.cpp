@@ -15,69 +15,56 @@
 #include <QPainter>
 #include <QDateTime>
 #include <QFileIconProvider>
+#include "chunkedfilemodel.h"
 
-// Custom delegate to show name and metadata on two lines
+// Custom delegate: name on the first line, type / size / date on the second.
+// Everything comes from model roles, so painting never touches the disk.
 class FileItemDelegate : public QStyledItemDelegate {
 public:
-    FileItemDelegate(QFileSystemModel *model, QObject *parent = nullptr)
-        : QStyledItemDelegate(parent), m_model(model) {}
+    explicit FileItemDelegate(QObject *parent = nullptr) : QStyledItemDelegate(parent) {}
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
-        if (!m_model) {
-            QStyledItemDelegate::paint(painter, option, index);
-            return;
-        }
-
         painter->save();
-
         QRect rect = option.rect;
-        // Draw background
         QStyleOptionViewItem opt(option);
         initStyleOption(&opt, index);
-        opt.text = ""; // we'll draw text ourselves
+        opt.text = "";
+        opt.icon = QIcon();
         opt.widget->style()->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
 
-        // Get file info
-        QFileInfo info = m_model->fileInfo(index);
-
-        // Icon
         QIcon icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
-        QSize iconSize = QSize(32, 32);
-        QRect iconRect = QRect(rect.left() + 4, rect.top() + (rect.height() - iconSize.height())/2, iconSize.width(), iconSize.height());
+        QSize iconSize(32, 32);
+        QRect iconRect(rect.left() + 4, rect.top() + (rect.height() - iconSize.height()) / 2,
+                       iconSize.width(), iconSize.height());
         icon.paint(painter, iconRect, Qt::AlignCenter);
 
-        // Text area
         int x = iconRect.right() + 8;
         int w = rect.width() - (x - rect.left()) - 8;
-        QRect nameRect(x, rect.top() + 4, w, rect.height()/2 - 4);
-        QRect metaRect(x, rect.top() + rect.height()/2, w, rect.height()/2 - 6);
+        QRect nameRect(x, rect.top() + 4, w, rect.height() / 2 - 4);
+        QRect metaRect(x, rect.top() + rect.height() / 2, w, rect.height() / 2 - 6);
 
-        // Filename
         QFont nameFont = option.font;
         nameFont.setBold(true);
         painter->setFont(nameFont);
         painter->setPen(option.palette.color(QPalette::Text));
-        QString displayName = info.fileName();
-        painter->drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter, elideText(painter, displayName, w));
+        painter->drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter,
+                          elideText(painter, index.data(Qt::DisplayRole).toString(), w));
 
-        // Metadata: type • size • modified
         QFont metaFont = option.font;
         metaFont.setPointSize(metaFont.pointSize() - 1);
         painter->setFont(metaFont);
         painter->setPen(option.palette.color(QPalette::Mid));
 
-        QString type = m_model->type(index);
-        QString size = info.isDir() ? QStringLiteral("") : humanReadableSize(info.size());
-        QString modified = QLocale().toString(info.lastModified(), QLocale::ShortFormat);
-
+        const bool isDir = index.data(ChunkedFileModel::IsDirRole).toBool();
         QStringList parts;
-        if (!type.isEmpty()) parts << type;
-        if (!size.isEmpty()) parts << size;
-        if (!modified.isEmpty()) parts << modified;
-
-        QString meta = parts.join("  •  ");
-        painter->drawText(metaRect, Qt::AlignLeft | Qt::AlignVCenter, elideText(painter, meta, w));
-
+        parts << index.data(ChunkedFileModel::TypeRole).toString();
+        if (!isDir)
+            parts << humanReadableSize(index.data(ChunkedFileModel::SizeRole).toLongLong());
+        const QDateTime mod = index.data(ChunkedFileModel::ModifiedRole).toDateTime();
+        if (mod.isValid())
+            parts << QLocale().toString(mod, QLocale::ShortFormat);
+        painter->drawText(metaRect, Qt::AlignLeft | Qt::AlignVCenter,
+                          elideText(painter, parts.join("  •  "), w));
         painter->restore();
     }
 
@@ -87,20 +74,16 @@ public:
     }
 
 private:
-    QFileSystemModel *m_model;
-
     static QString humanReadableSize(qint64 bytes) {
         if (bytes < 1024) return QString::number(bytes) + " B";
         static const char *sizes[] = {"KB", "MB", "GB", "TB"};
-        double s = bytes / 1024.0;
+        double v = bytes / 1024.0;
         int i = 0;
-        while (s >= 1024.0 && i < 3) { s /= 1024.0; ++i; }
-        return QString::asprintf("%.1f %s", s, sizes[i]);
+        while (v >= 1024.0 && i < 3) { v /= 1024.0; ++i; }
+        return QString::asprintf("%.1f %s", v, sizes[i]);
     }
-
     static QString elideText(QPainter *painter, const QString &text, int width) {
-        QFontMetrics fm(painter->font());
-        return fm.elidedText(text, Qt::ElideRight, width);
+        return QFontMetrics(painter->font()).elidedText(text, Qt::ElideRight, width);
     }
 };
 
@@ -138,13 +121,12 @@ void FileListView::setupView()
     setContextMenuPolicy(Qt::CustomContextMenu);
 }
 
-void FileListView::setFileSystemModel(QFileSystemModel *model)
+void FileListView::setChunkedModel(ChunkedFileModel *model)
 {
     if (m_model != model) {
         m_model = model;
         setModel(model);
-        // Set custom delegate so list view shows metadata in rows
-        setItemDelegate(new FileItemDelegate(model, this));
+        setItemDelegate(new FileItemDelegate(this));
     }
 }
 
@@ -152,10 +134,8 @@ void FileListView::setCurrentDirectory(const QString &path)
 {
     if (m_model && m_currentPath != path) {
         m_currentPath = path;
-        QModelIndex index = m_model->index(path);
-        if (index.isValid()) {
-            setRootIndex(index);
-        }
+        m_model->setDirectory(path);
+        emit directoryChanged(path);
     }
 }
 
@@ -218,7 +198,7 @@ QStringList FileListView::selectedFilePaths() const
 
     QModelIndexList selected = selectionModel()->selectedIndexes();
     for (const QModelIndex &index : selected) {
-        paths << m_model->filePath(index);
+        paths << m_model->pathAt(index);
     }
 
     return paths;
@@ -247,26 +227,14 @@ void FileListView::navigateToPath(const QString &path)
 void FileListView::refresh()
 {
     if (m_model) {
-        // Force model refresh
-        m_model->setRootPath(m_model->rootPath());
-        setCurrentDirectory(m_currentPath);
+        m_model->refresh();
     }
 }
 
 void FileListView::mouseDoubleClickEvent(QMouseEvent *event)
 {
     QModelIndex index = indexAt(event->pos());
-    if (index.isValid() && m_model) {
-        QFileInfo info = m_model->fileInfo(index);
-        if (info.isDir()) {
-            // Navigate to directory
-            setCurrentDirectory(info.absoluteFilePath());
-        } else {
-            // TODO: Open file with default application
-            // For now, do nothing
-        }
-    }
-
+    // Opening is handled through activated() in MainWindow.
     QListView::mouseDoubleClickEvent(event);
 }
 
@@ -276,12 +244,8 @@ void FileListView::keyPressEvent(QKeyEvent *event)
     case Qt::Key_Return:
     case Qt::Key_Enter: {
         QModelIndex index = currentIndex();
-        if (index.isValid() && m_model) {
-            QFileInfo info = m_model->fileInfo(index);
-            if (info.isDir()) {
-                setCurrentDirectory(info.absoluteFilePath());
-            }
-        }
+        if (index.isValid())
+            emit activated(index);
         break;
     }
 

@@ -2,10 +2,11 @@
 #define FILELISTVIEW_H
 
 #include <QListView>
-#include <QFileSystemModel>
+class ChunkedFileModel;
 
 class FileListView : public QListView
 {
+    Q_OBJECT
 public:
     enum ViewMode {
         IconView,
@@ -15,7 +16,7 @@ public:
 
     explicit FileListView(QWidget *parent = nullptr);
 
-    void setFileSystemModel(QFileSystemModel *model);
+    void setChunkedModel(ChunkedFileModel *model);
     void setCurrentDirectory(const QString &path);
     QString currentDirectory() const;
 
@@ -32,6 +33,9 @@ public:
     void navigateToPath(const QString &path);
     void refresh();
 
+signals:
+    void directoryChanged(const QString &path);
+
 protected:
     // Override for custom behavior
     void mouseDoubleClickEvent(QMouseEvent *event) override;
@@ -46,7 +50,7 @@ private:
     void updateViewMode();
     void createContextMenu(const QPoint &position);
 
-    QFileSystemModel *m_model;
+    ChunkedFileModel *m_model;
     ViewMode m_viewMode;
     QString m_currentPath;
 };
