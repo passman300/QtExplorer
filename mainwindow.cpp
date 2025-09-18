@@ -349,11 +349,13 @@ void MainWindow::connectSignals()
     connect(m_indexer, &Indexer::progress, this, [this](quint64 n) {
         updateStatus(QStringLiteral("Indexing %1 ... %2 entries").arg(m_indexRoot).arg(n));
     });
-    connect(m_indexer, &Indexer::cacheLoaded, this, [this](FileIndexPtr, IndexStats s) {
+    connect(m_indexer, &Indexer::cacheLoaded, this, [this](FileIndexPtr idx, IndexStats s) {
+        m_listModel->setIndex(idx);
         updateStatus(QStringLiteral("Loaded %1 cached entries in %2 ms, refreshing...")
                          .arg(s.entries).arg(s.elapsedMs));
     });
-    connect(m_indexer, &Indexer::finished, this, [this](FileIndexPtr, IndexStats s) {
+    connect(m_indexer, &Indexer::finished, this, [this](FileIndexPtr idx, IndexStats s) {
+        m_listModel->setIndex(idx);
         updateStatus(QStringLiteral("Indexed %1 entries in %2 ms (%3)")
                          .arg(s.entries).arg(s.elapsedMs).arg(s.method));
     });
