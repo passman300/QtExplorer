@@ -3,6 +3,7 @@
 #include "directorytreeview.h"
 #include "filelistview.h"
 #include "indexer.h"
+#include "previewpanel.h"
 #include "chunkedfilemodel.h"
 #include "elevation.h"
 #include "metadatacache.h"
@@ -27,6 +28,7 @@ MainWindow::MainWindow(const QString &mftDrive, QWidget *parent)
     , m_listModel(nullptr)
     , m_directoryTree(nullptr)
     , m_fileList(nullptr)
+    , m_preview(nullptr)
     , m_addressBar(nullptr)
     , m_statusLabel(nullptr)
     , m_progressBar(nullptr)
@@ -49,6 +51,7 @@ MainWindow::MainWindow(const QString &mftDrive, QWidget *parent)
     , m_iconViewAction(nullptr)
     , m_listViewAction(nullptr)
     , m_showHiddenAction(nullptr)
+    , m_previewAction(nullptr)
     , m_currentPath("")
     , m_indexer(new Indexer(this))
 {
@@ -125,10 +128,15 @@ void MainWindow::setupUI()
     m_centralSplitter->addWidget(m_leftPanel);
     m_centralSplitter->addWidget(m_rightPanel);
 
-    // Set splitter proportions (25% left, 75% right)
-    m_centralSplitter->setSizes(QList<int>{250, 750});
+    m_preview = new PreviewPanel();
+    m_preview->setMinimumWidth(240);
+    m_centralSplitter->addWidget(m_preview);
+
+    // Set splitter proportions (tree, list, preview)
+    m_centralSplitter->setSizes(QList<int>{250, 600, 350});
     m_centralSplitter->setStretchFactor(0, 0);
     m_centralSplitter->setStretchFactor(1, 1);
+    m_centralSplitter->setStretchFactor(2, 0);
 }
 
 void MainWindow::createMenus()
@@ -199,6 +207,12 @@ void MainWindow::createMenus()
     m_showHiddenAction = m_viewMenu->addAction("Show &Hidden Files");
     m_showHiddenAction->setCheckable(true);
     m_showHiddenAction->setStatusTip("Show hidden files and folders");
+
+    m_previewAction = m_viewMenu->addAction("&Preview Pane");
+    m_previewAction->setCheckable(true);
+    m_previewAction->setChecked(true);
+    m_previewAction->setShortcut(Qt::Key_F3);
+    m_previewAction->setStatusTip("Preview the selected image, video, audio, SVG or PDF");
 
     // Index Menu
     m_indexMenu = menuBar()->addMenu("&Index");
@@ -335,6 +349,19 @@ void MainWindow::connectSignals()
         connect(m_listViewAction, &QAction::triggered, this, [this]() {
             if (m_fileList) m_fileList->setCurrentViewMode(FileListView::ListView);
         });
+    }
+
+    // Preview follows the list selection; files only, folders show their info card
+    if (m_fileList && m_listModel && m_preview) {
+        connect(m_fileList->selectionModel(), &QItemSelectionModel::currentChanged, this,
+                [this](const QModelIndex &current) {
+                    if (current.isValid())
+                        m_preview->showFile(m_listModel->pathAt(current));
+                    else
+                        m_preview->clear();
+                });
+        connect(m_listModel, &ChunkedFileModel::modelReset, m_preview, &PreviewPanel::clear);
+        connect(m_previewAction, &QAction::toggled, m_preview, &QWidget::setVisible);
     }
 
     // Show hidden files toggle

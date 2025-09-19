@@ -21,6 +21,7 @@ class FileSystemModel;
 class DirectoryTreeView;
 class FileListView;
 class ChunkedFileModel;
+class PreviewPanel;
 class Indexer;
 struct IndexStats;
 
@@ -57,6 +58,7 @@ private:
     ChunkedFileModel *m_listModel;
     DirectoryTreeView *m_directoryTree;
     FileListView *m_fileList;
+    PreviewPanel *m_preview;
 
     // UI controls
     QLineEdit *m_addressBar;
@@ -85,6 +87,7 @@ private:
     QAction *m_iconViewAction;
     QAction *m_listViewAction;
     QAction *m_showHiddenAction;
+    QAction *m_previewAction;
 
     // Application state
     QString m_currentPath;
