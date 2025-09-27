@@ -4,6 +4,9 @@
 #include "filelistview.h"
 #include "indexer.h"
 #include "previewpanel.h"
+#include "treemapwidget.h"
+
+#include <QTabWidget>
 #include "chunkedfilemodel.h"
 #include "elevation.h"
 #include "metadatacache.h"
@@ -29,6 +32,8 @@ MainWindow::MainWindow(const QString &mftDrive, QWidget *parent)
     , m_directoryTree(nullptr)
     , m_fileList(nullptr)
     , m_preview(nullptr)
+    , m_treemap(nullptr)
+    , m_tabs(nullptr)
     , m_addressBar(nullptr)
     , m_statusLabel(nullptr)
     , m_progressBar(nullptr)
@@ -290,8 +295,14 @@ void MainWindow::setupComponents()
 
     // Add file list to right panel layout
     QVBoxLayout *rightLayout = qobject_cast<QVBoxLayout*>(m_rightPanel->layout());
+    // Files / Treemap tabs share the right panel
+    m_treemap = new TreemapWidget();
+    m_tabs = new QTabWidget(m_rightPanel);
+    m_tabs->setDocumentMode(true);
+    m_tabs->addTab(m_fileList, "Files");
+    m_tabs->addTab(m_treemap, "Treemap");
     if (rightLayout) {
-        rightLayout->addWidget(m_fileList);
+        rightLayout->addWidget(m_tabs);
     }
 }
 
@@ -364,6 +375,26 @@ void MainWindow::connectSignals()
         connect(m_previewAction, &QAction::toggled, m_preview, &QWidget::setVisible);
     }
 
+    // Treemap: drilling into a folder navigates there; files open
+    if (m_treemap) {
+        connect(m_treemap, &TreemapWidget::rootChanged, this, [this](quint32 node) {
+            const FileIndexPtr idx = m_listModel->fileIndex();
+            if (idx && node != FileIndex::kNone)
+                navigateToPath(idx->pathOf(node));
+        });
+        connect(m_treemap, &TreemapWidget::nodeActivated, this, [this](quint32 node) {
+            const FileIndexPtr idx = m_listModel->fileIndex();
+            if (idx)
+                QDesktopServices::openUrl(QUrl::fromLocalFile(idx->pathOf(node)));
+        });
+        connect(m_treemap, &TreemapWidget::nodeHovered, this, [this](quint32 node) {
+            const FileIndexPtr idx = m_listModel->fileIndex();
+            if (idx && node != FileIndex::kNone)
+                m_statusLabel->setText(QDir::toNativeSeparators(idx->pathOf(node)) + "  -  "
+                                       + TreemapWidget::humanSize(idx->totalSize(node)));
+        });
+    }
+
     // Show hidden files toggle
     if (m_showHiddenAction && m_fileSystemModel) {
         connect(m_showHiddenAction, &QAction::toggled, this, [this](bool checked) {
@@ -378,16 +409,31 @@ void MainWindow::connectSignals()
     });
     connect(m_indexer, &Indexer::cacheLoaded, this, [this](FileIndexPtr idx, IndexStats s) {
         m_listModel->setIndex(idx);
+        m_treemap->setIndex(idx);
+        showTreemapForCurrentPath();
         updateStatus(QStringLiteral("Loaded %1 cached entries in %2 ms, refreshing...")
                          .arg(s.entries).arg(s.elapsedMs));
     });
     connect(m_indexer, &Indexer::finished, this, [this](FileIndexPtr idx, IndexStats s) {
         m_listModel->setIndex(idx);
+        m_treemap->setIndex(idx);
+        showTreemapForCurrentPath();
         updateStatus(QStringLiteral("Indexed %1 entries in %2 ms (%3)")
                          .arg(s.entries).arg(s.elapsedMs).arg(s.method));
     });
     connect(m_indexer, &Indexer::failed, this, [this](const QString &msg) { updateStatus(msg); });
     // End of connectSignals
+}
+
+void MainWindow::showTreemapForCurrentPath()
+{
+    // Point the treemap at the folder being browsed when the index knows it.
+    const FileIndexPtr idx = m_listModel->fileIndex();
+    if (!idx || m_currentPath.isEmpty())
+        return;
+    const quint32 node = idx->lookup(m_currentPath);
+    if (node != FileIndex::kNone && idx->node(node).isDir())
+        m_treemap->setRootNode(node);
 }
 
 void MainWindow::startIndexing(const QString &root, bool preferMft)
@@ -415,6 +461,7 @@ void MainWindow::navigateToPath(const QString &path)
         m_fileList->setCurrentDirectory(m_currentPath);
     }
 
+    showTreemapForCurrentPath();
     updateStatus();
 }
 

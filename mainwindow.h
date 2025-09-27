@@ -22,6 +22,8 @@ class DirectoryTreeView;
 class FileListView;
 class ChunkedFileModel;
 class PreviewPanel;
+class TreemapWidget;
+class QTabWidget;
 class Indexer;
 struct IndexStats;
 
@@ -46,6 +48,7 @@ private:
     void navigateToPath(const QString &path);
     void updateStatus(const QString &message = QString());
     void updateAddressBar(const QString &path);
+    void showTreemapForCurrentPath();
     void startIndexing(const QString &root, bool preferMft);
 
     // UI components - Main layout
@@ -59,6 +62,8 @@ private:
     DirectoryTreeView *m_directoryTree;
     FileListView *m_fileList;
     PreviewPanel *m_preview;
+    TreemapWidget *m_treemap;
+    QTabWidget *m_tabs;
 
     // UI controls
     QLineEdit *m_addressBar;
