@@ -219,6 +219,27 @@ void MainWindow::createMenus()
     m_previewAction->setShortcut(Qt::Key_F3);
     m_previewAction->setStatusTip("Preview the selected image, video, audio, SVG or PDF");
 
+    // Treemap colours
+    m_viewMenu->addSeparator();
+    QMenu *colorMenu = m_viewMenu->addMenu("Treemap &Colours");
+    QActionGroup *colorGroup = new QActionGroup(this);
+    const struct { const char *label; TreemapWidget::ColorScheme scheme; } schemes[] = {
+        {"By File &Type", TreemapWidget::ByType},
+        {"By &Size", TreemapWidget::BySize},
+        {"By &Age", TreemapWidget::ByAge},
+        {"By &Depth", TreemapWidget::ByDepth},
+    };
+    for (const auto &sc : schemes) {
+        QAction *a = colorMenu->addAction(sc.label);
+        a->setCheckable(true);
+        a->setChecked(sc.scheme == TreemapWidget::ByType);
+        colorGroup->addAction(a);
+        const TreemapWidget::ColorScheme scheme = sc.scheme;
+        connect(a, &QAction::triggered, this, [this, scheme] {
+            if (m_treemap) m_treemap->setColorScheme(scheme);
+        });
+    }
+
     // Index Menu
     m_indexMenu = menuBar()->addMenu("&Index");
     QAction *rescan = m_indexMenu->addAction("&Rescan Current Folder");
