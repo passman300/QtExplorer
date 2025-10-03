@@ -162,6 +162,10 @@ set_target_properties(appQtExplorer PROPERTIES
     AUTORCC ON
 )
 
+# Command-line benchmark (no GUI): qtexplorer_bench <path-or-drive> [--mft] [--baseline]
+add_executable(qtexplorer_bench tools/benchmark.cpp)
+target_link_libraries(qtexplorer_bench PRIVATE qtexplorer_core)
+
 # Unit tests (ctest)
 option(QTEXPLORER_BUILD_TESTS "Build unit tests" ON)
 if(QTEXPLORER_BUILD_TESTS)
