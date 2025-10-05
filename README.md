@@ -1,128 +1,143 @@
 <div align="center">
 
-# 📂 Qt Explorer
+# Qt Explorer
 
-### A fast, lightweight, cross-platform file manager built with **C++17** and **Qt 6**
+### A fast file manager and disk-usage explorer built with **C++17** and **Qt 6**
 
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?style=for-the-badge&logo=cplusplus&logoColor=white)
 ![Qt 6](https://img.shields.io/badge/Qt-6.5%2B-41CD52?style=for-the-badge&logo=qt&logoColor=white)
 ![CMake](https://img.shields.io/badge/CMake-3.16%2B-064F8C?style=for-the-badge&logo=cmake&logoColor=white)
-![Platforms](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-lightgrey?style=for-the-badge)
+![Windows](https://img.shields.io/badge/Windows-NTFS%20fast%20path-0078D4?style=for-the-badge)
 
-*A clean, familiar, two-pane explorer: browse your folders on the left, work with your files on the right.*
+*Browse folders, see where the space went, and preview files without leaving the window.*
 
 </div>
 
 ---
 
-## ✨ Features
+## Features
 
-| | Feature | Details |
-|---|---|---|
-| 🌳 | **Directory tree** | Collapsible folder tree in the left pane for quick navigation. Open any folder with a double-click or <kbd>Enter</kbd>. |
-| 🗂️ | **Two-pane layout** | Resizable splitter between the tree and the file view. |
-| 🖼️ | **Icon & List views** | Switch between a visual icon grid and a compact list from the **View** menu. |
-| 📍 | **Address bar** | Always shows the full path of the folder you're in. |
-| ⬆️ | **Navigation toolbar** | Back, Forward, Up, Home, New Folder and Refresh in one tidy bar. |
-| 📁 | **New folder** | Create a folder in the current directory with <kbd>Ctrl</kbd>+<kbd>N</kbd>. |
-| 🔄 | **Refresh** | Reload the current directory with <kbd>F5</kbd>. |
-| 🙈 | **Show hidden files** | Toggle hidden files on and off from the View menu. |
-| 🚀 | **Open anything** | Folders open in place, and files launch in your system's default app. |
-| 💬 | **Tooltips** | Hover a file to see its name, size and last-modified time. |
-| 📊 | **Status bar** | Live feedback for actions such as folder creation and refresh. |
-| 🖱️ | **Drag & drop ready** | The file list accepts dropped files (move/copy is on the roadmap). |
+| Feature | Details |
+|---|---|
+| **Fast indexing** | Parses the NTFS Master File Table directly (Windows, administrator), or falls back to a multi-threaded directory scanner anywhere. |
+| **Chunked file list** | Big folders open instantly: rows load 2000 at a time, sorting runs off the UI thread, metadata comes from the index instead of the disk. |
+| **Metadata cache** | The index is saved to disk, so the next launch shows your files immediately while a fresh scan refreshes them in the background. |
+| **Treemap** | Squarified treemap of the folder you are in, sized by bytes. Click into folders, hover for size and share. |
+| **Colour schemes** | Colour the treemap by file type, size, age or depth. |
+| **Previews** | Images (PNG, JPG, GIF, BMP, WebP), SVG, video (MP4, WMV, ...), audio (MP3, WAV, ...) and PDF, in a pane that follows your selection. |
+| **Image thumbnails** | Icon view shows real thumbnails for images, loaded lazily in the background. |
+| **Familiar browsing** | Folder tree, icon/list views, address bar, up/refresh/new folder, hidden-file toggle. |
 
-## ⌨️ Keyboard Shortcuts
+PDF preview needs the optional Qt PDF module (see [Build](#build)). Without it, PDFs show an info card instead.
+
+## How the speed-ups work
+
+**Reading the MFT instead of walking folders.** On NTFS, every file has a fixed-size record in one big file, the Master File Table, holding its name, parent, size and timestamps. A normal listing asks the filesystem about each folder, then each file, which is millions of calls. Qt Explorer opens the volume, reads the MFT front to back in 8 MB chunks, and parses the records on all cores. Paths are rebuilt afterwards from each record's parent reference, so there are no per-file system calls. Because this needs a raw volume handle, Windows only allows it for administrators: **Index > Fast Index Drive (NTFS MFT)** restarts the app through the UAC prompt, and anything that fails (not NTFS, declined prompt) falls back to the directory scanner.
+
+**A parallel directory scanner as the fallback.** Each directory is one unit of work on a shared queue, so threads stay busy across the tree. On Windows each folder is listed with `FindFirstFileEx` in large-fetch mode, which returns size and modified time with the name, so no extra `stat` per file. Every worker fills its own buffer without locks, and the buffers are merged once. Symlinks and junctions are recorded but not followed.
+
+**A compact index.** Files are stored in one flat array with all names in one shared UTF-16 buffer, rather than one object per file. Parent links are resolved through a dense table, child lists are packed arrays, and folder totals are rolled up in a single pass. That keeps a million entries to tens of megabytes and makes the treemap and folder sizes cheap.
+
+**Chunked, cached loading.** The file list model never touches the disk in `data()`. It exposes rows in chunks of 2000 through `fetchMore`, sorts on a worker thread, and shows the cached listing first. A live listing then verifies it using an order-independent fingerprint of names, sizes and times, and the view only changes if something actually differs. The whole index is written as a flat binary file, so loading it is two bulk reads with no per-file parsing.
+
+**Cheap previews.** Images decode off the UI thread at no more than twice the pane size and thumbnails go through a small thread pool and an LRU cache. Media players and decoded pixmaps are released as soon as the selection changes or the pane is hidden.
+
+### Measuring it yourself
+
+Performance depends heavily on the disk, antivirus and file count, so no figures are quoted here. A benchmark target is included:
+
+```powershell
+# parallel scan vs a QDirIterator baseline
+.\build\qtexplorer_bench.exe C:\Users\you --baseline
+
+# NTFS MFT scan (elevated terminal, drive root)
+.\build\qtexplorer_bench.exe C:\ --mft --baseline
+```
+
+It prints entries, seconds and entries per second for each method.
+
+## Keyboard Shortcuts
 
 | Shortcut | Action |
 |---|---|
 | <kbd>Enter</kbd> | Open the selected file or folder |
 | <kbd>Backspace</kbd> | Go up one level |
 | <kbd>F5</kbd> | Refresh |
+| <kbd>F3</kbd> | Toggle the preview pane |
+| <kbd>Ctrl</kbd>+<kbd>R</kbd> | Rescan the current folder |
 | <kbd>Ctrl</kbd>+<kbd>N</kbd> | New folder |
-| <kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd> | Copy / Cut / Paste *(menu entries in place, wiring in progress)* |
-| <kbd>Del</kbd> | Delete *(wiring in progress)* |
-| <kbd>F2</kbd> | Rename *(wiring in progress)* |
 | <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Quit |
 
-## 🧱 Project Structure
+Copy, cut, paste, delete and rename are present in the menus but not wired up yet.
+
+## Project Structure
 
 ```
 QtExplorer/
-├── main.cpp                 # Application entry point
-├── mainwindow.{h,cpp}       # Main window: menus, toolbar, splitter, status bar
-├── directorytreeview.{h,cpp}# Left-hand folder tree
-├── filelistview.{h,cpp}     # Right-hand icon/list view with keyboard + drop handling
-├── filesystemmodel.{h,cpp}  # QFileSystemModel subclass (hidden-file filter, tooltips, file ops)
-└── CMakeLists.txt           # Build configuration
+├── main.cpp                  # Entry point, parses --mft <drive>
+├── mainwindow.{h,cpp}        # Menus, toolbar, tabs (Files / Treemap), preview pane
+├── fileindex.{h,cpp}         # Compact flat index with subtree size roll-up
+├── mftparser.{h,cpp}         # NTFS record parsing (fixups, attributes, data runs)
+├── mftscanner.{h,cpp}        # Raw-volume MFT reader, parallel chunk parsing
+├── dirscanner.{h,cpp}        # Multi-threaded directory walker (fallback)
+├── indexer.{h,cpp}           # Background orchestration: cache, MFT or scan
+├── metadatacache.{h,cpp}     # On-disk index cache
+├── elevation.{h,cpp}         # UAC relaunch helper
+├── chunkedfilemodel.{h,cpp}  # Index-backed, chunked list model
+├── filelistview.{h,cpp}      # Icon/list view
+├── directorytreeview.{h,cpp} # Folder tree
+├── filesystemmodel.{h,cpp}   # QFileSystemModel for the tree and file operations
+├── treemaplayout.{h,cpp}     # Squarified treemap algorithm (GUI-free)
+├── treemapwidget.{h,cpp}     # Treemap view, colour schemes, legend
+├── previewpanel.{h,cpp}      # Image / SVG / video / audio / PDF preview
+├── tools/benchmark.cpp       # Command-line benchmark
+└── tests/                    # Qt Test suites (ctest)
 ```
 
-## 🛠️ Build
-
-> No prebuilt binaries are included in this repo. Build it from source, which only takes a minute.
+## Build
 
 ### Prerequisites
 
 | Tool | Version |
 |---|---|
-| [Qt](https://www.qt.io/download-qt-installer) (Core, Widgets) | 6.5 or newer |
+| [Qt](https://www.qt.io/download-qt-installer) | 6.5 or newer, with Core, Widgets, Concurrent, Multimedia, Svg |
+| Qt PDF *(optional)* | Add it in the Qt Maintenance Tool to enable PDF preview |
 | [CMake](https://cmake.org/download/) | 3.16 or newer |
 | C++ compiler | C++17 (MinGW, MSVC, GCC or Clang) |
 
-### Option 1: Qt Creator (easiest)
+### Qt Creator
 
-1. Open **Qt Creator** and choose **File → Open File or Project…**
-2. Select `CMakeLists.txt` and pick a Qt 6 kit (for example *Desktop Qt 6.9.1 MinGW 64-bit*).
-3. Press ▶ **Run**.
+Open `CMakeLists.txt`, choose a Qt 6 kit, and press Run.
 
-### Option 2: Command line
-
-```bash
-git clone https://github.com/passman300/QtExplorer.git
-cd QtExplorer
-
-# configure (point CMAKE_PREFIX_PATH at your Qt kit)
-cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/Qt/6.x/<kit>
-
-# compile
-cmake --build build --config Release
-
-# run
-./build/QtExplorer            # Windows: build\QtExplorer.exe
-```
-
-**Windows (MinGW) example:**
+### Command line
 
 ```powershell
-cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_PREFIX_PATH=C:/Qt/6.9.1/mingw_64
+git clone https://github.com/passman300/QtExplorer.git
+cd QtExplorer
+cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=C:/Qt/6.9.1/mingw_64
 cmake --build build
 .\build\QtExplorer.exe
 ```
 
-The `build/` folder is git-ignored, so your local builds never end up in the repo.
+Run the tests with `ctest --test-dir build`.
 
-## 🗺️ Roadmap
+## Roadmap
 
-- [x] Directory tree + file list panes
-- [x] Icon / List view modes
-- [x] Open files and folders, up-navigation, new folder, refresh
-- [x] Show / hide hidden files
+- [x] Directory tree and file list
+- [x] NTFS MFT indexing with directory-scan fallback
+- [x] Chunked list loading and on-disk metadata cache
+- [x] Treemap with colour schemes
+- [x] Image, SVG, video, audio and PDF preview
 - [ ] Back / Forward history
 - [ ] Editable address bar
 - [ ] Copy, cut, paste, delete and rename
-- [ ] Right-click context menu
-- [ ] Drag-and-drop move/copy
-- [ ] Custom icons and a dark theme
-
-## 🧰 Built With
-
-- [Qt 6 Widgets](https://doc.qt.io/qt-6/qtwidgets-index.html): `QFileSystemModel`, `QTreeView`, `QListView`, `QSplitter`
-- [CMake](https://cmake.org/)
+- [ ] Incremental index updates from the NTFS change journal
+- [ ] Search over the index
 
 ---
 
 <div align="center">
 
-Made with ☕ and Qt by [@passman300](https://github.com/passman300)
+Made with Qt by [@passman300](https://github.com/passman300)
 
 </div>
