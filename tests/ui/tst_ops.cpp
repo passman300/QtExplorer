@@ -15,6 +15,45 @@
 
 using namespace Qt::StringLiterals;
 
+// The longest turn of the event loop while this existed. Counts the processor time of this
+// thread where the system can tell it, so that other programs make no difference.
+class TurnMeter : public QObject {
+public:
+    TurnMeter()
+    {
+        startTimer(0, Qt::PreciseTimer);
+        last_ = now();
+    }
+    double worstMs()
+    {
+        look();
+        return worst_;
+    }
+
+protected:
+    void timerEvent(QTimerEvent *) override { look(); }
+
+private:
+    void look()
+    {
+        const double t = now();
+        worst_ = qMax(worst_, t - last_);
+        last_ = t;
+    }
+    static double now()
+    {
+#ifdef Q_OS_LINUX
+        timespec t;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+        return double(t.tv_sec) * 1e3 + double(t.tv_nsec) / 1e6;
+#else
+        static QElapsedTimer clock = [] { QElapsedTimer c; c.start(); return c; }();
+        return double(clock.nsecsElapsed()) / 1e6;
+#endif
+    }
+    double last_ = 0, worst_ = 0;
+};
+
 class TestOps : public QObject {
     Q_OBJECT
 
@@ -116,6 +155,126 @@ private Q_SLOTS:
         QVERIFY(settled());
         QCOMPARE(read(u"Backup/a.txt"_s), QByteArray("one"));
         QVERIFY(!QFile::exists(at(u"a.txt"_s)) && !ops_->canPaste() && !ops_->isCut(at(u"a.txt"_s)));
+    }
+
+    void pasteClearsOnlyItsOwnCut()
+    {
+        write(u"a"_s, "new");
+        write(u"Backup/a"_s, "old");
+        ops_->cut({at(u"a"_s)});
+        ops_->paste(at(u"Backup"_s));
+        auto *d = dialog<ConflictDialog>();
+        QVERIFY(d);
+        QGuiApplication::clipboard()->setText(u"copied while the question was open"_s);
+        d->list()->setAll(qtx::Policy::Replace);
+        press(d, "accept");
+        QVERIFY(settled());
+        QCOMPARE(read(u"Backup/a"_s), QByteArray("new"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), u"copied while the question was open"_s);
+
+        write(u"b"_s, "1");
+        write(u"c"_s, "2");
+        write(u"Backup/b"_s, "old");
+        ops_->cut({at(u"b"_s)});
+        ops_->paste(at(u"Backup"_s));
+        QVERIFY((d = dialog<ConflictDialog>()));
+        ops_->cut({at(u"c"_s)}); // another cut, also of this program
+        d->list()->setAll(qtx::Policy::Replace);
+        press(d, "accept");
+        QVERIFY(settled());
+        QVERIFY(ops_->canPaste() && ops_->isCut(at(u"c"_s)));
+        ops_->paste(at(u"Backup"_s));
+        QVERIFY(settled());
+        QCOMPARE(read(u"Backup/c"_s), QByteArray("2"));
+        QVERIFY(!ops_->canPaste());
+    }
+
+    void undoSaysWhatItCannotRestore()
+    {
+        for (const QString &n : {u"a"_s, u"b"_s, u"c"_s}) {
+            write(n, "new");
+            if (n != u"c"_s)
+                write(u"Backup/"_s + n, "old");
+        }
+        QSignalSpy message(ops_, &OpsController::message);
+        ops_->copy({at(u"a"_s), at(u"b"_s), at(u"c"_s)});
+        ops_->paste(at(u"Backup"_s));
+        auto *d = dialog<ConflictDialog>();
+        QVERIFY(d);
+        d->list()->setAll(qtx::Policy::Replace);
+        press(d, "accept");
+        QVERIFY(settled());
+        ops_->undo();
+        QVERIFY(settled());
+        QVERIFY(!QFile::exists(at(u"Backup/c"_s)));
+        QCOMPARE(read(u"Backup/a"_s), QByteArray("new"));
+        QCOMPARE(message.last()[0].toString(), u"Copy undone, but 2 replaced files can't be restored"_s);
+    }
+
+    void shutdownReportsItself()
+    {
+        QVERIFY(ops_->shutdown());
+        QVERIFY(qtx::FileOps::allWorkersEnded());
+    }
+
+    void hugeSelectionsNeverStall()
+    {
+        constexpr int kCount = 100'000;
+        QFontMetrics(window_->font()).height(); // loads the fonts, which the window did long ago
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+        constexpr double kLimitMs = 160;
+#else
+        constexpr double kLimitMs = 16;
+#endif
+        QStringList paths;
+        for (int i = 0; i < kCount; ++i) {
+            paths << at(u"many/a file with a name of common length "_s + QString::number(i) + u".txt"_s);
+            if (i == 0)
+                write(u"many/a file with a name of common length 0.txt"_s, {});
+            else {
+                QFile f(paths.back());
+                QVERIFY(f.open(QIODevice::WriteOnly));
+            }
+        }
+        const auto timed = [&](const char *what, const std::function<void()> &act, const std::function<bool()> &until) {
+            TurnMeter meter;
+            act();
+            const bool ok = QTest::qWaitFor(until, 60'000);
+            const double ms = meter.worstMs();
+            qInfo("%s %d items: longest turn %.1f ms", what, kCount, ms);
+            return ok && ms < kLimitMs;
+        };
+        const QClipboard *board = QGuiApplication::clipboard();
+        const auto holds = [&](const char *word) {
+            return board->mimeData() && board->mimeData()->data(u"x-special/gnome-copied-files"_s).startsWith(word);
+        };
+        QVERIFY(timed("copy", [&] { ops_->copy(paths); QVERIFY(ops_->canPaste()); }, [&] { return holds("copy"); }));
+        QVERIFY(timed("cut", [&] { ops_->cut(paths); }, [&] { return holds("cut") && ops_->isCut(paths.back()); }));
+        QVERIFY(ops_->canPaste() && ops_->isCut(paths.front()));
+        QCOMPARE(clipboard::read(board->mimeData()).paths, paths);
+        TurnMeter asked;
+        for (int i = 0; i < 100; ++i)
+            QVERIFY(ops_->canPaste());
+        QVERIFY(asked.worstMs() < 1);
+
+        // A cut that is not on the clipboard yet can be pasted all the same.
+        write(u"one"_s, "1");
+        ops_->copy({at(u"one"_s)});
+        ops_->copy(paths);
+        ops_->copy({at(u"one"_s)}); // and the last one wins
+        QTest::qWait(600);
+        QCOMPARE(clipboard::read(board->mimeData()).paths, QStringList{at(u"one"_s)});
+
+        QSignalSpy message(ops_, &OpsController::message);
+        ops_->cut(paths);
+        QVERIFY(timed("cut and paste", [&] { ops_->paste(at(u"Backup"_s)); }, [&] { return !ops_->busy(); }));
+        QVERIFY(QDir(at(u"many"_s)).isEmpty() && !ops_->canPaste());
+        QVERIFY(timed("undo", [&] { ops_->undo(); }, [&] { return !ops_->busy(); }));
+        QVERIFY(timed("recycle", [&] { ops_->recycle(paths); }, [&] { return !ops_->busy(); }));
+        QCOMPARE(message.last()[0].toString(), u"Deleted 100,000 items"_s);
+        QVERIFY(QDir(at(u"many"_s)).isEmpty());
+        QVERIFY(timed("undo", [&] { ops_->undo(); }, [&] { return !ops_->busy(); }));
+        QCOMPARE(QDir(at(u"many"_s)).count() - 2, qsizetype(kCount));
     }
 
     void clipboardFormats()

@@ -97,6 +97,13 @@ QString failed(const qtx::OpResult &r)
     return who + u" couldn't be "_s + words(r.kind).participle;
 }
 
-QString undone(OpKind kind, bool redo) { return words(kind).noun + (redo ? u" redone"_s : u" undone"_s); }
+QString undone(const qtx::OpResult &r, bool redo)
+{
+    const QString text = words(r.kind).noun + (redo ? u" redone"_s : u" undone"_s);
+    if (redo || !r.replaced)
+        return text;
+    return text + u", but "_s + formatCount(r.replaced)
+        + (r.replaced == 1 ? u" replaced file"_s : u" replaced files"_s) + u" can't be restored"_s;
+}
 
 } // namespace optext

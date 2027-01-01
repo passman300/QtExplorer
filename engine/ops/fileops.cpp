@@ -31,8 +31,16 @@ struct FileOps::Impl : std::enable_shared_from_this<FileOps::Impl> {
     void push(std::deque<Record> &stack, Record r)
     {
         stack.push_back(std::move(r));
-        if (stack.size() > kUndoSteps)
+        if (stack.size() > kUndoSteps) {
+            forget(std::move(stack.front()));
             stack.pop_front();
+        }
+    }
+    // Freeing the steps of 100,000 files would take longer than a frame.
+    static void forget(Record r)
+    {
+        if (r.steps.size() > 1000)
+            std::thread([gone = std::move(r)] {}).detach();
     }
 
     const Poster post;
@@ -123,6 +131,7 @@ CancelToken FileOps::check(OpRequest request, std::function<void(CheckResult)> d
             if (request.kind == OpKind::Copy || request.kind == OpKind::Move)
                 planTransfer(request, w, &out.collisions);
             out.cancelled = w.token.cancelled();
+            w.result = {}; // of no use, and not for the UI thread to free
         },
         [done = std::move(done)](Impl &, Work &, CheckResult &out) { done(std::move(out)); });
 }
@@ -165,6 +174,8 @@ CancelToken FileOps::start(OpRequest request, OnProgress onProgress, OnResult do
             if (!w.steps.empty()) {
                 w.result.undoId = d.nextId++;
                 d.push(d.undo, {w.result.undoId, kind, std::move(w.steps), w.result.replaced});
+                for (Impl::Record &r : d.redo)
+                    Impl::forget(std::move(r));
                 d.redo.clear();
             }
             done(std::move(w.result));
@@ -188,10 +199,11 @@ CancelToken FileOps::Impl::history(std::deque<Record> Impl::*from, std::deque<Re
     const uint64_t id = record.id, replaced = record.replaced;
     return launch<std::vector<Step>>(
         std::move(onProgress),
-        [record = std::move(record), owner](Work &w, std::vector<Step> &left) {
+        [record = std::move(record), owner](Work &w, std::vector<Step> &left) mutable {
             w.result.kind = record.kind;
-            left = record.steps;
+            left = std::move(record.steps);
             revert(w, left, owner);
+            left.shrink_to_fit(); // or the UI thread would have to give many megabytes back
             for (Step &s : w.steps)
                 s.op = record.kind;
             w.result.done = w.itemsDone;

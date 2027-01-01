@@ -1,11 +1,13 @@
 #pragma once
 
+#include "ops/clipboard.h"
 #include "ops/fileops.h"
 
 #include <QObject>
 #include <QSet>
 #include <QStringList>
 
+#include <functional>
 #include <memory>
 
 class JobRow;
@@ -23,7 +25,7 @@ public:
 
     void copy(const QStringList &paths);
     void cut(const QStringList &paths);
-    bool canPaste() const;
+    bool canPaste() const { return canPaste_; } // only tells that there are files
     void paste(const QString &destDir);
     void drop(const QMimeData *, Qt::DropAction, const QString &destDir);
     QMimeData *mimeFor(const QStringList &paths) const; // for a drag; the caller owns it
@@ -40,6 +42,8 @@ public:
     void undo();
     void redo();
     bool busy() const { return running_ > 0; }
+    // See FileOps::shutdown(). For good: nothing can be started afterwards.
+    bool shutdown() { return ops_->shutdown(std::chrono::seconds(2)); }
 
     QWidget *progressStrip(); // hidden while idle
 
@@ -55,10 +59,18 @@ Q_SIGNALS:
 private:
     struct Job;
     void put(const QStringList &paths, bool cut);
-    void transfer(qtx::OpKind, const QStringList &sources, const QString &destDir, bool fromClipboard);
-    void check(const std::shared_ptr<Job> &);
+    template <typename T>
+    void prepare(qsizetype items, std::function<T()> work, std::function<void(T &)> then);
+    void transfer(qtx::OpKind, clipboard::Files, const QString &destDir, bool fromClipboard);
+    void startPaths(qtx::OpKind, const QStringList &);
+    void clipboardChanged();
+    void forgetOwn();
+    void clearCut(const Job &);
+    void check(const std::shared_ptr<Job> &, qtx::OpRequest); // the same request as in the job
     void start(const std::shared_ptr<Job> &);
     void done(const std::shared_ptr<Job> &, qtx::OpResult);
+    void report(const std::shared_ptr<Job> &, qtx::OpResult &, const QStringList &paths, const QString &firstNew,
+                const std::vector<std::string> &noBin);
     void history(bool redo);
     void askPermanent(const std::vector<std::string> &paths, bool noBin);
     void fail(const std::shared_ptr<Job> &, const qtx::OpResult &);
@@ -69,7 +81,12 @@ private:
     QWidget *window_;
     ProgressStrip *strip_;
     QSet<QString> cut_;
+    clipboard::Files own_; // what this window put on the clipboard, while it is there
+    clipboard::Bulk bulk_; // and a share in what the clipboard has of it
+    bool pending_ = false; // own_ is still being prepared for the clipboard
     bool putting_ = false;
+    bool canPaste_ = false;
+    quint64 clipboardTurn_ = 0; // counts its changes
     int running_ = 0;
     std::unique_ptr<qtx::FileOps> ops_;
 };

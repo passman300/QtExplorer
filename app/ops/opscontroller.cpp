@@ -13,6 +13,8 @@
 #include <QListWidget>
 #include <QMimeData>
 #include <QPointer>
+#include <QRandomGenerator>
+#include <QThreadPool>
 
 using namespace Qt::StringLiterals;
 using qtx::OpKind;
@@ -20,15 +22,21 @@ using qtx::Why;
 
 struct OpsController::Job {
     qtx::OpRequest request;
+    QStringList paths;    // the sources, where others have to know them
     QString dest;         // the folder's name, for the progress line
     bool clearClipboard = false;
-    bool undoing = false;
+    QByteArray cutMark;   // which cut: one of this window,
+    quint64 cutTurn = 0;  // or else what was on the clipboard at this turn
+    bool undoing = false; // or redoing
+    bool redoing = false;
     bool cancelled = false;
     QPointer<JobRow> row;
     qtx::CancelToken token;
 };
 
 namespace {
+
+constexpr qsizetype kFew = 1000; // so many paths cost the UI thread about a millisecond
 
 std::vector<std::string> toEngineList(const QStringList &paths)
 {
@@ -39,21 +47,69 @@ std::vector<std::string> toEngineList(const QStringList &paths)
     return out;
 }
 
+// Freeing 100,000 names takes longer than a frame, too.
+template <typename T>
+void discard(T &&big)
+{
+    QThreadPool::globalInstance()->start([gone = std::make_shared<std::decay_t<T>>(std::move(big))] {});
+}
+
+// What a result means for the views.
+struct Summary {
+    QStringList paths;
+    QString firstNew;
+    std::vector<std::string> noBin;
+};
+
+Summary summarise(const qtx::OpResult &r, bool undoing)
+{
+    Summary out;
+    for (const qtx::OpItem &i : r.items) {
+        if (i.why == Why::NoTrash && r.kind == OpKind::Recycle && !undoing)
+            out.noBin.push_back(i.from);
+        if (i.why != Why::None && i.why != Why::Cancelled)
+            continue;
+        const bool removed = r.kind != OpKind::Copy || undoing;
+        if (removed && !i.from.empty())
+            out.paths.push_back(toQString(i.from));
+        if (r.kind == OpKind::Recycle && !undoing)
+            continue; // `to` is inside the trash
+        if (!i.to.empty()) {
+            out.paths.push_back(toQString(i.to));
+            if (out.firstNew.isEmpty() && i.why == Why::None)
+                out.firstNew = out.paths.back();
+        }
+    }
+    return out;
+}
+
 } // namespace
+
+// Runs `work` and then `then` on the UI thread: at once for a few items, and otherwise by
+// way of a worker, because a folder can have 100,000 files and a frame has 16 ms.
+template <typename T>
+void OpsController::prepare(qsizetype items, std::function<T()> work, std::function<void(T &)> then)
+{
+    if (items <= kFew) {
+        T out = work();
+        return then(out);
+    }
+    QThreadPool::globalInstance()->start([self = QPointer(this), work = std::move(work), then = std::move(then)] {
+        auto out = std::make_shared<T>(work());
+        QMetaObject::invokeMethod(qApp, [self, out = std::move(out), then] {
+            if (self)
+                then(*out);
+            discard(std::move(*out));
+        }, Qt::QueuedConnection);
+    });
+}
 
 OpsController::OpsController(QWidget *window) : QObject(window), window_(window), strip_(new ProgressStrip(window))
 {
     ops_ = std::make_unique<qtx::FileOps>(
         [](qtx::Task t) { QMetaObject::invokeMethod(qApp, std::move(t), Qt::QueuedConnection); });
-    connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, [this] {
-        const QClipboard *board = QGuiApplication::clipboard();
-        if (!cut_.isEmpty() && !putting_) { // did another window or program copy something?
-            const clipboard::Files now = clipboard::read(board->mimeData());
-            if (!now.cut || QSet<QString>(now.paths.begin(), now.paths.end()) != cut_)
-                cut_.clear();
-        }
-        Q_EMIT stateChanged();
-    });
+    connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, &OpsController::clipboardChanged);
+    canPaste_ = clipboard::hasFiles(QGuiApplication::clipboard()->mimeData());
 }
 
 OpsController::~OpsController() = default;
@@ -77,27 +133,84 @@ void OpsController::put(const QStringList &paths, bool cut)
 {
     if (paths.isEmpty())
         return;
-    cut_ = cut ? QSet<QString>(paths.begin(), paths.end()) : QSet<QString>();
-    putting_ = true;
-    QGuiApplication::clipboard()->setMimeData(
-        clipboard::make(paths, cut ? clipboard::Intent::Cut : clipboard::Intent::Copy));
-    putting_ = false;
+    const QByteArray mark = QByteArray::number(QRandomGenerator::global()->generate64(), 16);
+    discard(std::exchange(cut_, {}));
+    own_ = {paths, cut, mark};
+    pending_ = true;
+    canPaste_ = true;
+    struct Made {
+        std::unique_ptr<QMimeData> mime;
+        clipboard::Bulk bulk;
+        QSet<QString> cut;
+    };
+    prepare<Made>(
+        paths.size(),
+        [paths, cut, mark] {
+            Made out;
+            out.mime.reset(clipboard::make(paths, cut ? clipboard::Intent::Cut : clipboard::Intent::Copy, mark));
+            out.bulk = clipboard::bulkOf(out.mime.get());
+            out.mime->moveToThread(qApp->thread());
+            if (cut)
+                out.cut = QSet<QString>(paths.begin(), paths.end());
+            return out;
+        },
+        [this, mark](Made &made) {
+            if (own_.mark != mark)
+                return; // copied something else since, or pasted it already
+            cut_ = std::move(made.cut);
+            putting_ = true;
+            QGuiApplication::clipboard()->setMimeData(made.mime.release());
+            putting_ = false;
+            pending_ = false;
+            discard(std::exchange(bulk_, std::move(made.bulk)));
+            Q_EMIT stateChanged();
+        });
+    if (pending_)
+        Q_EMIT stateChanged();
+}
+
+void OpsController::clipboardChanged()
+{
+    ++clipboardTurn_;
+    if (!putting_ && !pending_) { // did another window or program copy something?
+        const QMimeData *now = QGuiApplication::clipboard()->mimeData();
+        canPaste_ = clipboard::hasFiles(now);
+        if (!own_.mark.isEmpty() && clipboard::markOf(now) != own_.mark)
+            forgetOwn();
+    }
     Q_EMIT stateChanged();
+}
+
+void OpsController::forgetOwn()
+{
+    discard(std::exchange(own_, {}));
+    discard(std::exchange(bulk_, {}));
+    discard(std::exchange(cut_, {}));
+}
+
+// A second paste of the same cut would find nothing. Whatever else was put on the clipboard
+// since, perhaps while a question was open, is none of our business.
+void OpsController::clearCut(const Job &job)
+{
+    if (job.cutMark.isEmpty() ? job.cutTurn != clipboardTurn_ : job.cutMark != own_.mark)
+        return;
+    pending_ = false;
+    canPaste_ = false;
+    own_.mark.clear();
+    QGuiApplication::clipboard()->clear();
+    forgetOwn();
 }
 
 void OpsController::copy(const QStringList &paths) { put(paths, false); }
 void OpsController::cut(const QStringList &paths) { put(paths, true); }
 
-bool OpsController::canPaste() const
-{
-    return !clipboard::read(QGuiApplication::clipboard()->mimeData()).paths.isEmpty();
-}
-
 void OpsController::paste(const QString &destDir)
 {
-    const clipboard::Files files = clipboard::read(QGuiApplication::clipboard()->mimeData());
+    const clipboard::Files files = own_.mark.isEmpty() ? clipboard::read(QGuiApplication::clipboard()->mimeData()) : own_;
     if (!files.paths.isEmpty())
-        transfer(files.cut ? OpKind::Move : OpKind::Copy, files.paths, destDir, files.cut);
+        transfer(files.cut ? OpKind::Move : OpKind::Copy, files, destDir, files.cut);
+    else
+        Q_EMIT message(tr("There are no files to paste"), false); // links to web pages, say
 }
 
 QMimeData *OpsController::mimeFor(const QStringList &paths) const
@@ -109,35 +222,72 @@ void OpsController::drop(const QMimeData *mime, Qt::DropAction action, const QSt
 {
     const clipboard::Files files = clipboard::read(mime);
     if (!files.paths.isEmpty() && (action == Qt::CopyAction || action == Qt::MoveAction))
-        transfer(action == Qt::MoveAction ? OpKind::Move : OpKind::Copy, files.paths, destDir, false);
+        transfer(action == Qt::MoveAction ? OpKind::Move : OpKind::Copy, files, destDir, false);
 }
 
 // ---- operations
 
-void OpsController::transfer(OpKind kind, const QStringList &sources, const QString &destDir, bool fromClipboard)
+void OpsController::transfer(OpKind kind, clipboard::Files files, const QString &destDir, bool fromClipboard)
 {
     auto job = std::make_shared<Job>();
     job->request.kind = kind;
     job->request.destDir = qtx::normalizePath(toNative(destDir));
     job->dest = fileNameOf(destDir);
     job->clearClipboard = fromClipboard;
-    for (std::string &path : toEngineList(sources)) {
-        if (qtx::parentPath(path) == job->request.destDir) {
-            if (kind == OpKind::Move)
-                continue; // it is there already
-            job->request.choices.push_back({path, qtx::Policy::KeepBoth}); // a duplicate
-        }
-        job->request.sources.push_back(std::move(path));
-    }
-    if (job->request.sources.empty()) {
-        if (fromClipboard)
-            Q_EMIT message(tr("These items are already in this folder"), false);
-        return;
-    }
-    check(job);
+    job->cutMark = own_.mark == files.mark ? files.mark : QByteArray();
+    job->cutTurn = clipboardTurn_;
+    ++running_;
+    struct Made {
+        qtx::OpRequest request, copy;
+        QStringList paths;
+    };
+    prepare<Made>(
+        files.paths.size(),
+        [request = job->request, paths = files.paths] {
+            Made out{request, {}, {}};
+            for (std::string &path : toEngineList(paths)) {
+                if (qtx::parentPath(path) == request.destDir) {
+                    if (request.kind == OpKind::Move)
+                        continue; // it is there already
+                    out.request.choices.push_back({path, qtx::Policy::KeepBoth}); // a duplicate
+                }
+                if (request.kind == OpKind::Move)
+                    out.paths.push_back(toQString(path));
+                out.request.sources.push_back(std::move(path));
+            }
+            out.copy = out.request;
+            return out;
+        },
+        [this, job, fromClipboard](Made &made) {
+            --running_;
+            job->request = std::move(made.request);
+            job->paths = std::move(made.paths);
+            if (!job->request.sources.empty())
+                return check(job, std::move(made.copy));
+            Q_EMIT stateChanged();
+            if (fromClipboard)
+                Q_EMIT message(tr("These items are already in this folder"), false);
+        });
 }
 
-void OpsController::check(const std::shared_ptr<Job> &job)
+void OpsController::startPaths(OpKind kind, const QStringList &paths)
+{
+    auto job = std::make_shared<Job>();
+    job->request.kind = kind;
+    job->paths = paths;
+    ++running_;
+    prepare<std::vector<std::string>>(
+        paths.size(), [paths] { return toEngineList(paths); },
+        [this, job](std::vector<std::string> &sources) {
+            --running_;
+            job->request.sources = std::move(sources);
+            start(job);
+        });
+    if (running_ && !job->row)
+        Q_EMIT stateChanged();
+}
+
+void OpsController::check(const std::shared_ptr<Job> &job, qtx::OpRequest request)
 {
     ++running_;
     job->row = strip_->addJob(optext::running(job->request.kind, {}, job->dest, false));
@@ -146,7 +296,7 @@ void OpsController::check(const std::shared_ptr<Job> &job)
         job->token.cancel();
     });
     Q_EMIT stateChanged();
-    job->token = ops_->check(job->request, [this, job](qtx::CheckResult result) {
+    job->token = ops_->check(std::move(request), [this, job](qtx::CheckResult result) {
         if (job->cancelled)
             return end(job);
         if (result.collisions.empty())
@@ -171,19 +321,25 @@ void OpsController::start(const std::shared_ptr<Job> &job)
         connect(job->row, &JobRow::cancel, this, [job] { job->token.cancel(); });
         Q_EMIT stateChanged();
     }
-    if (job->clearClipboard) {
-        cut_.clear();
-        QGuiApplication::clipboard()->clear(); // a second paste of the same cut would find nothing
-    }
+    if (job->clearClipboard)
+        clearCut(*job);
     job->request.ownerWindow = ownerHandle();
     if (job->request.kind != OpKind::Copy && job->request.kind != OpKind::NewFolder) {
-        QStringList paths;
-        for (const std::string &path : job->request.sources)
-            paths.append(toQString(path));
-        Q_EMIT aboutToChange(paths);
+        if (job->paths.isEmpty()) {
+            for (const std::string &path : job->request.sources)
+                job->paths.append(toQString(path));
+        }
+        Q_EMIT aboutToChange(job->paths);
     }
+    qtx::OpRequest request = std::move(job->request);
+    job->request = {}; // all that a retry needs beside the failures
+    job->request.kind = request.kind;
+    job->request.destDir = request.destDir;
+    job->request.newName = request.newName;
+    if (request.kind == OpKind::Rename || request.kind == OpKind::NewFolder)
+        job->request.sources = request.sources;
     job->token = ops_->start(
-        job->request,
+        std::move(request),
         [job](const qtx::OpProgress &p) {
             if (job->row)
                 job->row->setProgress(optext::running(job->request.kind, p, job->dest, false), p);
@@ -199,36 +355,27 @@ void OpsController::end(const std::shared_ptr<Job> &job)
     Q_EMIT stateChanged();
 }
 
-void OpsController::done(const std::shared_ptr<Job> &job, qtx::OpResult r)
+void OpsController::done(const std::shared_ptr<Job> &job, qtx::OpResult result)
 {
-    // What was deleted for lack of a Recycle Bin is a question, not a failure.
-    std::vector<std::string> noBin;
-    if (r.kind == OpKind::Recycle && !job->undoing) {
+    const auto r = std::make_shared<qtx::OpResult>(std::move(result));
+    prepare<Summary>(
+        qsizetype(r->items.size()), [r, undoing = job->undoing] { return summarise(*r, undoing); },
+        [this, job, r](Summary &s) {
+            report(job, *r, s.paths, s.firstNew, s.noBin);
+            if (r->items.size() > size_t(kFew)) {
+                discard(std::move(*r));
+                discard(std::exchange(job->paths, {}));
+            }
+        });
+}
+
+void OpsController::report(const std::shared_ptr<Job> &job, qtx::OpResult &r, const QStringList &paths,
+                           const QString &firstNew, const std::vector<std::string> &noBin)
+{
+    if (!noBin.empty()) { // a question, not a failure
         std::erase_if(r.problems, [&](const qtx::OpItem &i) { return i.why == Why::NoTrash; });
-        for (const qtx::OpItem &i : r.items) {
-            if (i.why == Why::NoTrash)
-                noBin.push_back(i.from);
-        }
         r.problemCount -= std::min<uint64_t>(r.problemCount, noBin.size());
     }
-
-    QStringList paths;
-    QString firstNew;
-    for (const qtx::OpItem &i : r.items) {
-        if (i.why != Why::None && i.why != Why::Cancelled)
-            continue;
-        const bool removed = r.kind != OpKind::Copy || job->undoing;
-        if (removed && !i.from.empty())
-            paths.push_back(toQString(i.from));
-        if (r.kind == OpKind::Recycle && !job->undoing)
-            continue; // `to` is inside the trash
-        if (!i.to.empty()) {
-            paths.push_back(toQString(i.to));
-            if (firstNew.isEmpty() && i.why == Why::None)
-                firstNew = paths.back();
-        }
-    }
-
     if (r.problemCount && r.kind == OpKind::Rename && !job->undoing) {
         const qtx::OpItem &p = r.problems.front();
         end(job);
@@ -244,6 +391,10 @@ void OpsController::done(const std::shared_ptr<Job> &job, qtx::OpResult r)
         Q_EMIT finished(paths, firstNew);
     if (!r.problemCount && (r.done || r.aborted || noBin.empty()) && !job->undoing)
         Q_EMIT message(optext::finished(r), r.undoId != 0);
+    if (job->undoing && !r.problemCount) {
+        Q_EMIT message(r.aborted ? (job->redoing ? tr("Redo cancelled.") : tr("Undo cancelled."))
+                                 : optext::undone(r, job->redoing), false);
+    }
     if (!noBin.empty())
         askPermanent(noBin, true);
 }
@@ -292,7 +443,7 @@ void OpsController::fail(const std::shared_ptr<Job> &job, const qtx::OpResult &r
         }
         strip_->removeJob(row);
         if (old.kind == OpKind::Copy || old.kind == OpKind::Move)
-            check(again);
+            check(again, again->request);
         else
             start(again);
     });
@@ -302,10 +453,7 @@ void OpsController::recycle(const QStringList &paths)
 {
     if (paths.isEmpty())
         return;
-    auto job = std::make_shared<Job>();
-    job->request.kind = OpKind::Recycle;
-    job->request.sources = toEngineList(paths);
-    start(job);
+    startPaths(OpKind::Recycle, paths);
 }
 
 void OpsController::deleteForever(const QStringList &paths)
@@ -414,6 +562,7 @@ void OpsController::history(bool redo)
     auto job = std::make_shared<Job>();
     job->request.kind = kind;
     job->undoing = true;
+    job->redoing = redo;
     ++running_;
     job->row = strip_->addJob(optext::running(kind, {}, {}, !redo));
     connect(job->row, &JobRow::cancel, this, [job] { job->token.cancel(); });
@@ -421,13 +570,7 @@ void OpsController::history(bool redo)
         if (job->row)
             job->row->setProgress(optext::running(kind, p, {}, !redo), p);
     };
-    const auto result = [this, job, kind, redo](qtx::OpResult r) {
-        const bool clean = !r.problemCount;
-        const QString text = r.aborted ? (redo ? tr("Redo cancelled.") : tr("Undo cancelled.")) : optext::undone(kind, redo);
-        done(job, std::move(r));
-        if (clean)
-            Q_EMIT message(text, false);
-    };
+    const auto result = [this, job](qtx::OpResult r) { done(job, std::move(r)); };
     Q_EMIT aboutToChange({});
     job->token = redo ? ops_->redo(ownerHandle(), progress, result) : ops_->undo(ownerHandle(), progress, result);
     Q_EMIT stateChanged();
