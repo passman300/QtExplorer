@@ -25,27 +25,27 @@ Version 2 is a rewrite from the ground up. The rule behind it: the interface thr
 - **Preview** of images, SVG, animations, text, video, audio and PDF beside the files, or enlarged with Space. It never plays by itself.
 - **Light and dark**, following the system or set by hand. Everything can be reached with the keyboard.
 
-Deleting to the Recycle Bin can be undone here on Linux only. On Windows, restore from the Recycle Bin.
-
 ## Speed
 
-Measured with `qtx_bench all` on a 4-core Intel Xeon cloud machine with 15 GB of memory, Ubuntu 24.04, GCC 13, Qt 6.4.2, release build, files in the system cache. Drawing is measured without a screen, start with a virtual X server. **These are Linux numbers. Nothing has been measured on Windows yet.**
+Measured with `qtx_bench all` on a 4-core Intel Xeon cloud machine with 15 GB of memory, Ubuntu 24.04, GCC 13, Qt 6.4.2, release build, files in the system cache. Drawing is measured without a screen, start with a virtual X server. The Windows numbers come from a shared GitHub test machine with 4 threads, Windows Server 2025, MSVC and Qt 6.9.1. They vary from run to run, and the two columns are different machines. **Bold** is over the budget.
 
-| What | Result | Budget |
-|---|---|---|
-| Folder of 100,000 files: first names | 3.9 ms | 30 ms |
-| Folder of 100,000 files: complete and sorted | 61 ms | 100 ms |
-| Sort 100,000 files again (name / type) | 13 / 19 ms | 40 ms |
-| Filter 100,000 files | 6.2 ms | 40 ms |
-| Scan 202,041 entries in 2,000 folders | 68 ms | 100 ms |
-| Search 1,000,000 names (median / 95th percentile) | 2.0 / 4.4 ms | 15 ms (95th) |
-| Load the index of 1,000,000 files | 26 ms | 150 ms |
-| Memory of that index | 74 MB | 90 MB |
-| Scroll step in details, 100,000 files (median / 99th percentile) | 0.39 / 0.47 ms | 4 / 8 ms |
-| Full page in the grid (median / 99th percentile) | 1.9 / 2.4 ms | 4 / 8 ms |
-| Program start to painted folder | 52 ms | 300 ms |
+| What | Linux | Windows | Budget |
+|---|---|---|---|
+| Folder of 100,000 files: first names | 3.9 ms | 3.6 ms | 30 ms |
+| Folder of 100,000 files: complete and sorted | 61 ms | **311 ms** | 100 ms |
+| Sort 100,000 files again (name / type) | 13 / 19 ms | 17 / 23 ms | 40 ms |
+| Filter 100,000 files | 6.2 ms | 8.4 ms | 40 ms |
+| Scan 202,041 entries in 2,000 folders | 68 ms | **402 ms** | 100 ms |
+| Search 1,000,000 names (median / 95th percentile) | 2.0 / 4.4 ms | 3.3 / 9.5 ms | 15 ms (95th) |
+| Load the index of 1,000,000 files | 26 ms | 46 ms | 150 ms |
+| Memory of that index | 74 MB | 74 MB | 90 MB |
+| Scroll step in details, 100,000 files (median / 99th percentile) | 0.39 / 0.47 ms | 0.92 / 1.9 ms | 4 / 8 ms |
+| Full page in the grid (median / 99th percentile) | 1.9 / 2.4 ms | **8.0 / 16 ms** | 4 / 8 ms |
+| Program start to painted folder | 52 ms | 154 ms | 300 ms |
 
-Drawing and start are measured on the whole window with every feature attached. Opening a folder of 200,000 files held the interface thread for 11 ms at most.
+Drawing and start are measured on the whole window with every feature attached. Opening a folder of 200,000 files held the interface thread for 11 ms at most on Linux, and for 11 to 23 ms on Windows.
+
+On Windows, most of the time for a large folder is Windows handing over the names. The slowest of ten reads took 650 ms. The NTFS file table of the test machine, 1.4 million records, was read and indexed through the helper in 3.4 s (about 415,000 records/s). The first read was slower, at about 170,000 records/s, and another machine of the same kind managed only 120,000.
 
 Measure it yourself, on your own folder if you like:
 
@@ -124,16 +124,23 @@ build/app/QtExplorer
 
 Tests: `ctest --test-dir build`, or with `-LE bench` to leave out the speed checks. For a run with sanitizers, configure another directory with `-DQTX_SANITIZE=address,undefined`.
 
-## Not proven on Windows yet
+## Windows
 
-Version 2 was developed and tested on Linux. These parts are written for Windows, but nobody has run them there:
+Every push is built and tested with MSVC and MinGW on Windows Server 2025, with administrator rights and a real NTFS drive. Proven there:
 
-- reading the NTFS file table on a real drive: the permission prompt, the helper, and the speed (the parser and the protocol are tested with made-up volumes)
-- file operations through Windows: Recycle Bin, long paths, files that are in use
-- thumbnails and icons from the Windows shell, files that are online only
-- copy, paste and drag and drop with Windows Explorer
-- network shares, high contrast, screen readers and mixed display scaling
-- every number in the speed table
+- The NTFS file table agrees with a walk through the folders: a test tree of 6,229 entries with hard links, junctions, long and unusual names without a difference, read directly and through the real helper. In `C:\Windows`, with 212,000 entries, about 20 files differed, nearly all of them logs and databases that Windows writes to all the time.
+- Copy, move, rename, delete and the Recycle Bin through Windows, with undo and redo, name conflicts, cancelling, files in use and long paths.
+- The clipboard formats that Windows Explorer uses.
+- The MSVC package starts without Qt installed, shows its window and closes cleanly.
+
+Nobody has tried these yet:
+
+- the permission prompt itself (the test machine already has administrator rights)
+- the desktop of Windows 10 and 11, and dragging to and from Windows Explorer by hand
+- thumbnails from the Windows shell, for file types the app does not read itself
+- files that are online only, such as in OneDrive, and network shares on another computer
+- high contrast, screen readers and mixed display scaling
+- long paths where Windows has them turned off
 
 ---
 
