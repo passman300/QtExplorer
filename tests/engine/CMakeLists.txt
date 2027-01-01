@@ -12,4 +12,7 @@ foreach(source ${test_sources})
     string(REPLACE "test_" "" suite ${suite})
     add_test(NAME engine.${suite} COMMAND qtx_engine_tests ${suite})
     set_tests_properties(engine.${suite} PROPERTIES TIMEOUT 300)
+    if(suite STREQUAL "real_win") # CI runs it with its output, which has measurements
+        set_tests_properties(engine.${suite} PROPERTIES LABELS real RUN_SERIAL TRUE)
+    endif()
 endforeach()

@@ -44,12 +44,12 @@ jobs:
       - name: Test
         env:
           QTX_REAL_WINDOWS: 1 # also run what needs a real NTFS volume and an administrator
-        run: ctest --test-dir build -LE bench --output-on-failure --timeout 180
-      - name: Measurements on the real volume
+        run: ctest --test-dir build -LE "bench|real" --output-on-failure --timeout 180
+      - name: Test the MFT scan and the helper on the real volume
         if: always()
         env:
           QTX_REAL_WINDOWS: 1
-        run: build/tests/engine/qtx_engine_tests real_win
+        run: ctest --test-dir build -L real -V --timeout 300
       - name: Benchmarks (reported, not enforced on shared runners)
         if: always()
         continue-on-error: true

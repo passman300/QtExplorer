@@ -124,6 +124,7 @@ TEST(ntfs, reparse_rule_is_the_one_of_the_directory_reader)
     CHECK_EQ(attrs(0x400, 0x9000301A), kDir);            // OneDrive folder
     CHECK_EQ(attrs(0x400 | 0x1000, 0x9000301A), kDir | kCloudOnly);
     CHECK_EQ(attrs(0x400000, 0, false), kDir | kCloudOnly);
+    CHECK_EQ(attrs(0x40000, 0, false), kDir); // has extended attributes
 }
 
 TEST(ntfs, torn_and_malformed_records_are_rejected)

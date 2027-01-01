@@ -310,7 +310,7 @@ EntryId entryAt(const VolumeIndex::Impl &d, EntryId low, EntryId high, uint32_t 
         low += step;
         step *= 2;
     }
-    high = std::min<uint64_t>(high, uint64_t(low) + step);
+    high = static_cast<EntryId>(std::min<uint64_t>(high, uint64_t(low) + step));
     const uint32_t *begin = d.nameOff.data();
     return static_cast<EntryId>(std::upper_bound(begin + low, begin + high, offset) - begin - 1);
 }

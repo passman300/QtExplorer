@@ -189,7 +189,7 @@ bool parseMftRecord(std::span<std::byte> rec, uint64_t recordNo, MftRecord &out)
 uint16_t mftAttrs(const MftRecord &r)
 {
     constexpr uint32_t kWinReadOnly = 1, kWinHidden = 2, kWinSystem = 4, kWinReparse = 0x400,
-                       kWinOffline = 0x1000, kWinRecallOnOpen = 0x40000, kWinRecallOnDataAccess = 0x400000;
+                       kWinOffline = 0x1000, kWinRecallOnDataAccess = 0x400000;
     constexpr uint32_t kTagSymlink = 0xA000000C, kTagMountPoint = 0xA0000003;
     uint16_t out = r.isDir ? kDir : 0;
     if (r.winAttrs & kWinHidden)
@@ -198,7 +198,9 @@ uint16_t mftAttrs(const MftRecord &r)
         out |= kSystem;
     if (r.winAttrs & kWinReadOnly)
         out |= kReadOnly;
-    if (r.winAttrs & (kWinOffline | kWinRecallOnOpen | kWinRecallOnDataAccess))
+    // Not 0x40000: a listing means "recall on open" by it, but on disk it says that the file
+    // has extended attributes, as most of Windows' own programs do.
+    if (r.winAttrs & (kWinOffline | kWinRecallOnDataAccess))
         out |= kCloudOnly;
     if ((r.winAttrs & kWinReparse)
         && (r.reparseTag == 0 || r.reparseTag == kTagSymlink || r.reparseTag == kTagMountPoint))

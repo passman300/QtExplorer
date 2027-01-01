@@ -53,7 +53,7 @@ Raw readRaw()
             out.paths << QString::fromWCharArray(path);
         }
     }
-    if (const HANDLE h = GetClipboardData(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECTW))) {
+    if (const HANDLE h = GetClipboardData(RegisterClipboardFormatW(L"Preferred DropEffect"))) {
         if (const auto *v = static_cast<const DWORD *>(GlobalLock(h)))
             out.effect = *v;
         GlobalUnlock(h);

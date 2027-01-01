@@ -420,7 +420,7 @@ TEST(real_win, mft_agrees_with_the_walk_of_windows)
     flushVolume('C');
     const MftScanResult mft = scanWithHelper(*makeHelperLauncher(helperPath()), {.root = "C:\\"}, {});
     REQUIRE(mft.index);
-    auto start = std::chrono::steady_clock::now();
+    const auto start = std::chrono::steady_clock::now();
     const WalkResult walk = walkTree(windows, {}, {});
     REQUIRE(walk.index);
     std::printf("  walk of %s: %.0f ms, %llu unreadable\n", windows.c_str(), msSince(start),
@@ -437,9 +437,4 @@ TEST(real_win, mft_agrees_with_the_walk_of_windows)
     std::printf("  %zu names are only in the MFT\n", unseen);
     REQUIRE(walked.size() > 10000);
     CHECK(compare(walked, scanned, "C:\\Windows") < walked.size() / 500);
-
-    start = std::chrono::steady_clock::now();
-    const WalkResult all = walkTree("C:\\", {}, {});
-    REQUIRE(all.index);
-    std::printf("  walk of C:\\: %u entries in %.0f ms\n", VolumeIndex::Reader(*all.index).liveCount(), msSince(start));
 }
