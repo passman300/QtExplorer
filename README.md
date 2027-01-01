@@ -2,142 +2,135 @@
 
 # Qt Explorer
 
-### A fast file manager and disk-usage explorer built with **C++17** and **Qt 6**
+### A file manager and disk-usage explorer that is built to be fast. C++20, Qt 6 Widgets.
 
-![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?style=for-the-badge&logo=cplusplus&logoColor=white)
-![Qt 6](https://img.shields.io/badge/Qt-6.5%2B-41CD52?style=for-the-badge&logo=qt&logoColor=white)
-![CMake](https://img.shields.io/badge/CMake-3.16%2B-064F8C?style=for-the-badge&logo=cmake&logoColor=white)
-![Windows](https://img.shields.io/badge/Windows-NTFS%20fast%20path-0078D4?style=for-the-badge)
-
-*Browse folders, see where the space went, and preview files without leaving the window.*
+![Details view with preview](docs/details-light.png)
 
 </div>
 
----
+Version 2 is a rewrite from the ground up. The rule behind it: the interface thread never waits for a disk, and what it paints never depends on how many files a folder holds.
+
+| Grid, dark | Map |
+|---|---|
+| ![Grid of thumbnails in the dark theme](docs/grid-dark.png) | ![Treemap of a folder](docs/treemap.png) |
 
 ## Features
 
-| Feature | Details |
+- **Folders open at once.** The first names appear while the rest is still being read. Details, list and three grid sizes, natural sorting by every column, a live filter, and tabs that come back after a restart.
+- **Folder sizes in the list**, taken from an index of the drive. The status bar says how old that index is.
+- **Map.** A treemap of the current folder, coloured by type, size, age or depth. Open folders in it, go back, and delete or copy what you find.
+- **Search** in this folder or on all indexed drives while you type. A folder that is on no indexed drive is read directly, and the results arrive as they are found.
+- **Command palette** for folders and every command.
+- **File operations**: copy, move, rename, new folder, delete to the Recycle Bin or for good, drag and drop, one window for all name conflicts, progress with time left, undo and redo.
+- **Preview** of images, SVG, animations, text, video, audio and PDF beside the files, or enlarged with Space. It never plays by itself.
+- **Light and dark**, following the system or set by hand. Everything can be reached with the keyboard.
+
+Deleting to the Recycle Bin can be undone here on Linux only. On Windows, restore from the Recycle Bin.
+
+## Speed
+
+Measured with `qtx_bench all` on a 4-core Intel Xeon cloud machine with 15 GB of memory, Ubuntu 24.04, GCC 13, Qt 6.4.2, release build, files in the system cache. Drawing is measured without a screen, start with a virtual X server. **These are Linux numbers. Nothing has been measured on Windows yet.**
+
+| What | Result | Budget |
+|---|---|---|
+| Folder of 100,000 files: first names | 3.9 ms | 30 ms |
+| Folder of 100,000 files: complete and sorted | 61 ms | 100 ms |
+| Sort 100,000 files again (name / type) | 13 / 19 ms | 40 ms |
+| Filter 100,000 files | 6.2 ms | 40 ms |
+| Scan 202,041 entries in 2,000 folders | 68 ms | 100 ms |
+| Search 1,000,000 names (median / 95th percentile) | 2.0 / 4.4 ms | 15 ms (95th) |
+| Load the index of 1,000,000 files | 26 ms | 150 ms |
+| Memory of that index | 74 MB | 90 MB |
+| Scroll step in details, 100,000 files (median / 99th percentile) | 0.39 / 0.47 ms | 4 / 8 ms |
+| Full page in the grid (median / 99th percentile) | 1.9 / 2.4 ms | 4 / 8 ms |
+| Program start to painted folder | 52 ms | 300 ms |
+
+Drawing and start are measured on the whole window with every feature attached. Opening a folder of 200,000 files held the interface thread for 11 ms at most.
+
+Measure it yourself, on your own folder if you like:
+
+```
+build/bench/qtx_bench all
+build/bench/qtx_bench list D:\Photos
+build/bench/qtx_bench mft C:\        (Windows only; asks for permission)
+```
+
+## How it works
+
+```
+engine/    no Qt: listing, sorting, index, search, NTFS reader, file operations
+helper/    small Windows program that reads the NTFS file table with administrator rights
+app/       Qt Widgets
+  view/        list and grid that draw items instead of making an object for each
+  shell/       window, tabs, address bar, sidebar, commands
+  ops/ preview/ treemap/ images/ overlay/   one feature each, unaware of each other
+  integration/ joins them to a window
+  media/       plugin for video, audio and PDF, loaded when first needed
+bench/     qtx_bench and its budgets
+tests/     engine and interface tests
+```
+
+- **Workers make the rows.** A folder is read, sorted and turned into an immutable snapshot on a worker. The interface thread only swaps a pointer. A newer request cancels the older one, and a network drive that hangs holds up only its own tab.
+- **The view computes positions.** Where row 90,000 is, is arithmetic, so scrolling costs the same for ten files and for a million.
+- **One compact index per drive.** Names lie in one block of memory beside fixed-size records, with the totals of every folder ready. It is saved, loaded at the next start and then refreshed. Folders you open and operations you run correct it on the way. Drives are not watched as a whole, so the index has an age, and the window shows it.
+- **NTFS file table, on request.** *Index drive faster* in the command palette starts the helper after Windows has asked for permission. The app itself never runs as administrator, and it checks everything the helper sends. The index then also lists names of files you may not be able to open. Without permission, the normal scan is used.
+
+## Keyboard
+
+| Keys | |
 |---|---|
-| **Fast indexing** | Parses the NTFS Master File Table directly (Windows, administrator), or falls back to a multi-threaded directory scanner anywhere. |
-| **Chunked file list** | Big folders open instantly: rows load 2000 at a time, sorting runs off the UI thread, metadata comes from the index instead of the disk. |
-| **Metadata cache** | The index is saved to disk, so the next launch shows your files immediately while a fresh scan refreshes them in the background. |
-| **Treemap** | Squarified treemap of the folder you are in, sized by bytes. Click into folders, hover for size and share. |
-| **Colour schemes** | Colour the treemap by file type, size, age or depth. |
-| **Previews** | Images (PNG, JPG, GIF, BMP, WebP), SVG, video (MP4, WMV, ...), audio (MP3, WAV, ...) and PDF, in a pane that follows your selection. |
-| **Image thumbnails** | Icon view shows real thumbnails for images, loaded lazily in the background. |
-| **Familiar browsing** | Folder tree, icon/list views, address bar, up/refresh/new folder, hidden-file toggle. |
-
-PDF preview needs the optional Qt PDF module (see [Build](#build)). Without it, PDFs show an info card instead.
-
-## How the speed-ups work
-
-**Reading the MFT instead of walking folders.** On NTFS, every file has a fixed-size record in one big file, the Master File Table, holding its name, parent, size and timestamps. A normal listing asks the filesystem about each folder, then each file, which is millions of calls. Qt Explorer opens the volume, reads the MFT front to back in 8 MB chunks, and parses the records on all cores. Paths are rebuilt afterwards from each record's parent reference, so there are no per-file system calls. Because this needs a raw volume handle, Windows only allows it for administrators: **Index > Fast Index Drive (NTFS MFT)** restarts the app through the UAC prompt, and anything that fails (not NTFS, declined prompt) falls back to the directory scanner.
-
-**A parallel directory scanner as the fallback.** Each directory is one unit of work on a shared queue, so threads stay busy across the tree. On Windows each folder is listed with `FindFirstFileEx` in large-fetch mode, which returns size and modified time with the name, so no extra `stat` per file. Every worker fills its own buffer without locks, and the buffers are merged once. Symlinks and junctions are recorded but not followed.
-
-**A compact index.** Files are stored in one flat array with all names in one shared UTF-16 buffer, rather than one object per file. Parent links are resolved through a dense table, child lists are packed arrays, and folder totals are rolled up in a single pass. That keeps a million entries to tens of megabytes and makes the treemap and folder sizes cheap.
-
-**Chunked, cached loading.** The file list model never touches the disk in `data()`. It exposes rows in chunks of 2000 through `fetchMore`, sorts on a worker thread, and shows the cached listing first. A live listing then verifies it using an order-independent fingerprint of names, sizes and times, and the view only changes if something actually differs. The whole index is written as a flat binary file, so loading it is two bulk reads with no per-file parsing.
-
-**Cheap previews.** Images decode off the UI thread at no more than twice the pane size and thumbnails go through a small thread pool and an LRU cache. Media players and decoded pixmaps are released as soon as the selection changes or the pane is hidden.
-
-### Measuring it yourself
-
-Performance depends heavily on the disk, antivirus and file count, so no figures are quoted here. A benchmark target is included:
-
-```powershell
-# parallel scan vs a QDirIterator baseline
-.\build\qtexplorer_bench.exe C:\Users\you --baseline
-
-# NTFS MFT scan (elevated terminal, drive root)
-.\build\qtexplorer_bench.exe C:\ --mft --baseline
-```
-
-It prints entries, seconds and entries per second for each method.
-
-## Keyboard Shortcuts
-
-| Shortcut | Action |
-|---|---|
-| <kbd>Enter</kbd> | Open the selected file or folder |
-| <kbd>Backspace</kbd> | Go up one level |
-| <kbd>F5</kbd> | Refresh |
-| <kbd>F3</kbd> | Toggle the preview pane |
-| <kbd>Ctrl</kbd>+<kbd>R</kbd> | Rescan the current folder |
-| <kbd>Ctrl</kbd>+<kbd>N</kbd> | New folder |
-| <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Quit |
-
-Copy, cut, paste, delete and rename are present in the menus but not wired up yet.
-
-## Project Structure
-
-```
-QtExplorer/
-├── main.cpp                  # Entry point, parses --mft <drive>
-├── mainwindow.{h,cpp}        # Menus, toolbar, tabs (Files / Treemap), preview pane
-├── fileindex.{h,cpp}         # Compact flat index with subtree size roll-up
-├── mftparser.{h,cpp}         # NTFS record parsing (fixups, attributes, data runs)
-├── mftscanner.{h,cpp}        # Raw-volume MFT reader, parallel chunk parsing
-├── dirscanner.{h,cpp}        # Multi-threaded directory walker (fallback)
-├── indexer.{h,cpp}           # Background orchestration: cache, MFT or scan
-├── metadatacache.{h,cpp}     # On-disk index cache
-├── elevation.{h,cpp}         # UAC relaunch helper
-├── chunkedfilemodel.{h,cpp}  # Index-backed, chunked list model
-├── filelistview.{h,cpp}      # Icon/list view
-├── directorytreeview.{h,cpp} # Folder tree
-├── filesystemmodel.{h,cpp}   # QFileSystemModel for the tree and file operations
-├── treemaplayout.{h,cpp}     # Squarified treemap algorithm (GUI-free)
-├── treemapwidget.{h,cpp}     # Treemap view, colour schemes, legend
-├── previewpanel.{h,cpp}      # Image / SVG / video / audio / PDF preview
-├── tools/benchmark.cpp       # Command-line benchmark
-└── tests/                    # Qt Test suites (ctest)
-```
+| Ctrl+F, Ctrl+E, F3 | Search. Tab switches between this folder and everywhere, Ctrl+Enter shows the result in its folder |
+| Ctrl+K | Go to a folder or run a command |
+| Ctrl+L, Alt+D, F4 | Edit the address |
+| Ctrl+Shift+F | Filter this folder |
+| Alt+Left, Alt+Right, Alt+Up | Back, forward, up. Backspace also goes back |
+| Alt+Home, F5 | Home, refresh |
+| Enter, Ctrl+Enter | Open, open in a new tab |
+| Ctrl+T, Ctrl+W, Ctrl+Shift+T | New tab, close tab, reopen closed tab |
+| Ctrl+Tab, Ctrl+1 to Ctrl+9 | Next tab, go to a tab |
+| Ctrl+N, F11 | New window, full screen |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste |
+| Ctrl+Z, Ctrl+Y | Undo, redo |
+| F2, Ctrl+Shift+N | Rename, new folder |
+| Delete, Shift+Delete | Delete, delete permanently |
+| Space, Alt+P | Enlarge the preview, show the preview pane |
+| Ctrl+Shift+M | Map |
+| Ctrl+Shift+1, 2, 3, 5, 6 | Large, medium and small grid, list, details |
+| Ctrl+H, Ctrl+B | Hidden items, sidebar |
+| Ctrl+Shift+C | Copy path |
+| F6 | Next part of the window |
+| F1 | The full list |
 
 ## Build
 
-### Prerequisites
+CMake 3.21, a C++20 compiler (GCC, Clang, MSVC or MinGW) and Qt 6.4 or newer with Widgets and Svg. Qt Multimedia and Qt PDF are optional; without them the preview says what is missing.
 
-| Tool | Version |
-|---|---|
-| [Qt](https://www.qt.io/download-qt-installer) | 6.5 or newer, with Core, Widgets, Concurrent, Multimedia, Svg |
-| Qt PDF *(optional)* | Add it in the Qt Maintenance Tool to enable PDF preview |
-| [CMake](https://cmake.org/download/) | 3.16 or newer |
-| C++ compiler | C++17 (MinGW, MSVC, GCC or Clang) |
-
-### Qt Creator
-
-Open `CMakeLists.txt`, choose a Qt 6 kit, and press Run.
-
-### Command line
+Windows:
 
 ```powershell
-git clone https://github.com/passman300/QtExplorer.git
-cd QtExplorer
-cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=C:/Qt/6.9.1/mingw_64
+cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=C:/Qt/6.9.1/msvc2022_64
 cmake --build build
-.\build\QtExplorer.exe
+cmake --install build --prefix dist    # a folder that runs on any PC
+dist\bin\QtExplorer.exe
 ```
 
-Run the tests with `ctest --test-dir build`.
+Ubuntu:
 
-## Roadmap
+```sh
+sudo apt install ninja-build qt6-base-dev libqt6svg6-dev qt6-multimedia-dev qt6-pdf-dev libgl1-mesa-dev
+cmake -S . -B build -G Ninja && cmake --build build
+build/app/QtExplorer
+```
 
-- [x] Directory tree and file list
-- [x] NTFS MFT indexing with directory-scan fallback
-- [x] Chunked list loading and on-disk metadata cache
-- [x] Treemap with colour schemes
-- [x] Image, SVG, video, audio and PDF preview
-- [ ] Back / Forward history
-- [ ] Editable address bar
-- [ ] Copy, cut, paste, delete and rename
-- [ ] Incremental index updates from the NTFS change journal
-- [ ] Search over the index
+Tests: `ctest --test-dir build`, or with `-LE bench` to leave out the speed checks. For a run with sanitizers, configure another directory with `-DQTX_SANITIZE=address,undefined`.
 
----
+## Not proven on Windows yet
 
-<div align="center">
+Version 2 was developed and tested on Linux. These parts are written for Windows, but nobody has run them there:
 
-Made with Qt by [@passman300](https://github.com/passman300)
-
-</div>
+- reading the NTFS file table on a real drive: the permission prompt, the helper, and the speed (the parser and the protocol are tested with made-up volumes)
+- file operations through Windows: Recycle Bin, long paths, files that are in use
+- thumbnails and icons from the Windows shell, files that are online only
+- copy, paste and drag and drop with Windows Explorer
+- network shares, high contrast, screen readers and mixed display scaling
+- every number in the speed table
