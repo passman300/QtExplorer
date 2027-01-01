@@ -101,12 +101,12 @@ OpDialog::OpDialog(QWidget *parent, const QString &title, const QString &text) :
         l->setTextFormat(Qt::PlainText); // file names are not markup
         l->setFont(Theme::instance().font(style));
         l->setWordWrap(true);
+        l->setMinimumWidth(328);
         layout_->addWidget(l);
     };
     label(title, TextStyle::Strong);
     if (!text.isEmpty())
         label(text, TextStyle::Body);
-    setMinimumWidth(360);
 }
 
 void OpDialog::addContent(QWidget *w) { layout_->addWidget(w); }

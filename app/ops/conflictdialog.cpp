@@ -87,6 +87,7 @@ protected:
         }
         return chosen;
     }
+    int right() const { return list_->viewport()->width() - kPad; } // in line with the rows
     int top() const { return (height() - kChoiceHeight) / 2; }
     void paintEvent(QPaintEvent *) override
     {
@@ -96,7 +97,7 @@ protected:
         p.setPen(tok(Tok::Text));
         p.drawText(rect().adjusted(kPad, 0, 0, 0), Qt::AlignVCenter | Qt::AlignLeft,
                    list_->count() == 1 ? u"This item"_s : u"All items"_s);
-        paintChoices(p, width() - kPad, top(), common(), hover_, true);
+        paintChoices(p, right(), top(), common(), hover_, true);
         if (hasFocus()) {
             p.setPen(QPen(tok(Tok::Focus), 2));
             p.drawRect(rect().adjusted(1, 1, -1, -1));
@@ -104,7 +105,7 @@ protected:
     }
     void mouseMoveEvent(QMouseEvent *e) override
     {
-        hover_ = choiceAt(e->pos(), width() - kPad, top());
+        hover_ = choiceAt(e->pos(), right(), top());
         update();
     }
     void leaveEvent(QEvent *) override
@@ -114,7 +115,7 @@ protected:
     }
     void mousePressEvent(QMouseEvent *e) override
     {
-        if (const int c = choiceAt(e->pos(), width() - kPad, top()); c >= 0)
+        if (const int c = choiceAt(e->pos(), right(), top()); c >= 0)
             list_->setAll(kPolicies[c]);
     }
     void keyPressEvent(QKeyEvent *e) override
