@@ -14,10 +14,11 @@ using namespace Qt::StringLiterals;
 
 namespace {
 constexpr int kRevealMs = 5000; // afterwards a change is no longer the answer to the request
+constexpr int kFewNames = 1000;
 }
 
 FolderPage::FolderPage(AppContext &ctx, const qtx::ViewSpec &spec, std::shared_ptr<const FileHooks> hooks, QWidget *parent)
-    : QWidget(parent), controller_(new TabController(ctx, spec, this)), view_(new FileView(this)), state_(new StatePanel(this)),
+    : QWidget(parent), ctx_(ctx), controller_(new TabController(ctx, spec, this)), view_(new FileView(this)), state_(new StatePanel(this)),
       strip_(new QLabel(this)), stack_(new QStackedLayout)
 {
     auto *column = new QVBoxLayout(this);
@@ -216,8 +217,29 @@ void FolderPage::reveal(const QStringList &names)
     tryReveal();
 }
 
+namespace {
+
+IndexRanges rowsOf(const QStringList &names, const qtx::DirView &view)
+{
+    QSet<std::string_view> wanted;
+    std::vector<std::string> bytes;
+    wanted.reserve(names.size());
+    bytes.reserve(size_t(names.size()));
+    for (const QString &name : names)
+        wanted.insert(bytes.emplace_back(toNative(name)));
+    IndexRanges found;
+    for (int i = 0; i < int(view.rows.size()); ++i) {
+        if (wanted.contains(view.listing->name(view.rows[size_t(i)])))
+            found.add(i, i + 1);
+    }
+    return found;
+}
+
+} // namespace
+
 void FolderPage::tryReveal()
 {
+    matching_.cancel();
     if (reveal_.isEmpty())
         return;
     if (revealClock_.elapsed() > kRevealMs)
@@ -225,27 +247,35 @@ void FolderPage::tryReveal()
     const int first = view_->indexOfName(reveal_.first());
     if (first < 0)
         return;
-    const QScopedValueRollback guard(selecting_, true);
-    view_->setCurrent(first);
-    revealed_ = true;
-    if (reveal_.size() > 1) {
-        QSet<std::string_view> wanted;
-        std::vector<std::string> names;
-        names.reserve(size_t(reveal_.size()));
-        for (const QString &name : std::as_const(reveal_))
-            wanted.insert(names.emplace_back(toNative(name)));
-        IndexRanges found;
-        const qtx::DirView &v = *view_->snapshot().view;
-        for (int i = 0; i < int(v.rows.size()); ++i) {
-            if (wanted.contains(v.listing->name(v.rows[size_t(i)])))
-                found.add(i, i + 1);
-        }
-        const bool all = found.count() == int(reveal_.size());
-        view_->setSelection(std::move(found), first);
-        if (!all)
-            return; // the folder is still being read; see finished
+    {
+        const QScopedValueRollback guard(selecting_, true);
+        view_->setCurrent(first);
     }
-    reveal_.clear();
-    if (std::exchange(revealRename_, false))
-        view_->beginRename(first);
+    revealed_ = true;
+    if (reveal_.size() == 1) {
+        reveal_.clear();
+        if (std::exchange(revealRename_, false))
+            view_->beginRename(first);
+        return;
+    }
+    const auto view = view_->snapshot().view;
+    if (reveal_.size() <= kFewNames)
+        return select(rowsOf(reveal_, *view), first);
+    matching_ = {};
+    auto &jobs = ctx_.jobs();
+    jobs.run(qtx::Lane::Cpu, matching_, [this, names = reveal_, view, first, &jobs](const qtx::CancelToken &token) {
+        jobs.post(token, [this, view, first, found = rowsOf(names, *view)] {
+            if (view_->snapshot().view == view)
+                select(found, first);
+        });
+    });
+}
+
+void FolderPage::select(IndexRanges found, int first)
+{
+    const QScopedValueRollback guard(selecting_, true);
+    const bool all = found.count() == int(reveal_.size());
+    view_->setSelection(std::move(found), first);
+    if (all) // otherwise the folder is still being read; see finished
+        reveal_.clear();
 }

@@ -1,5 +1,6 @@
 // The whole window with all modules, on real files.
 #include "shellfixture.h"
+#include "turnmeter.h"
 
 #include "integration/workspace.h"
 #include "ipc/mftclient.h"
@@ -47,6 +48,15 @@ struct PaintCounter : QObject {
     }
     int count = 0;
 };
+
+// Two frames. What a turn costs, and not what other programs take, except on Windows.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+constexpr double kLimitMs = 320;
+#elif defined(Q_OS_WIN)
+constexpr double kLimitMs = 100;
+#else
+constexpr double kLimitMs = 33;
+#endif
 
 class TestWorkspace : public QObject {
     Q_OBJECT
@@ -422,6 +432,39 @@ private Q_SLOTS:
         edit->setText(u"other.txt"_s);
         QTest::keyClick(edit, Qt::Key_Return);
         QTRY_COMPARE(window().selectedPaths(), QStringList(at(u"target/other.txt"_s)));
+    }
+
+    // Every handler of the whole window takes part here, not only the operations.
+    void hugeSelectionsNeverStallTheWindow()
+    {
+#ifdef Q_OS_WIN
+        constexpr int kCount = 2'000; // the shell needs milliseconds for each
+#else
+        constexpr int kCount = 100'000;
+#endif
+        const QString many = at(u"many"_s);
+        QDir().mkpath(many);
+        for (int i = 0; i < kCount; ++i) {
+            QFile f(many + u"/a file with a name of common length "_s + QString::number(i) + u".txt"_s);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+        }
+        QVERIFY(shell_->open(many));
+        window().view().setFocus();
+        window().view().selectAll();
+        QCOMPARE(window().selectionCount(), kCount);
+        const auto timed = [&](const char *what, const std::function<void()> &act, const std::function<bool()> &until) {
+            TurnMeter meter;
+            act();
+            const bool ok = QTest::qWaitFor(until, 60'000);
+            QTest::qWait(300); // what follows the operation counts as well
+            const double ms = meter.worstMs();
+            qInfo("%s %d items: longest turn %.1f ms", what, kCount, ms);
+            return ok && ms < kLimitMs;
+        };
+        const auto idle = [&] { return !all().ops().busy(); };
+        QVERIFY(timed("cut", [&] { press(Qt::Key_X, Qt::ControlModifier); }, [&] { return all().ops().isCut(window().view().pathAt(0)); }));
+        QVERIFY(timed("recycle", [&] { press(Qt::Key_Delete); }, [&] { return idle() && window().view().count() == 0; }));
+        QVERIFY(timed("undo", [&] { press(Qt::Key_Z, Qt::ControlModifier); }, [&] { return idle() && window().selectionCount() == kCount; }));
     }
 
     void clipboardIsReadOnlyWhenItChanges()

@@ -200,7 +200,18 @@ QStringList FileView::selectedPaths() const
     QStringList out;
     out.reserve(selection().count());
     const QString prefix = childOf(folder(), u"x"_s).chopped(1);
-    selection().forEach([&](int i) { out.append(prefix + nameAt(i)); });
+    selection().forEach([&](int i) {
+        const std::string_view name = shown_.view->listing->name(rowAt(i));
+        QString path;
+        path.reserve(prefix.size() + qsizetype(name.size()));
+        path.append(prefix);
+        // Most names are ASCII, and there may be 100,000 of them.
+        if (std::ranges::all_of(name, [](char c) { return static_cast<unsigned char>(c) < 128; }))
+            path.append(QLatin1String(name.data(), qsizetype(name.size())));
+        else
+            path.append(toQString(name));
+        out.append(std::move(path));
+    });
     return out;
 }
 

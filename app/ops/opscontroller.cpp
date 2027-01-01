@@ -16,6 +16,8 @@
 #include <QRandomGenerator>
 #include <QThreadPool>
 
+#include <unordered_set>
+
 using namespace Qt::StringLiterals;
 using qtx::OpKind;
 using qtx::Why;
@@ -54,16 +56,25 @@ void discard(T &&big)
     QThreadPool::globalInstance()->start([gone = std::make_shared<std::decay_t<T>>(std::move(big))] {});
 }
 
+} // namespace
+
 // What a result means for the views.
-struct Summary {
-    QStringList paths;
+struct OpsController::Summary {
+    QStringList paths, folders, newNames;
     QString firstNew;
     std::vector<std::string> noBin;
 };
 
-Summary summarise(const qtx::OpResult &r, bool undoing)
+OpsController::Summary OpsController::summarise(const qtx::OpResult &r, bool undoing)
 {
     Summary out;
+    std::unordered_set<std::string> folders;
+    std::string newIn;
+    const auto touched = [&](const std::string &path) {
+        out.paths.push_back(toQString(path));
+        if (const auto [at, fresh] = folders.insert(qtx::parentPath(path)); fresh)
+            out.folders.push_back(toQString(*at));
+    };
     for (const qtx::OpItem &i : r.items) {
         if (i.why == Why::NoTrash && r.kind == OpKind::Recycle && !undoing)
             out.noBin.push_back(i.from);
@@ -71,19 +82,23 @@ Summary summarise(const qtx::OpResult &r, bool undoing)
             continue;
         const bool removed = r.kind != OpKind::Copy || undoing;
         if (removed && !i.from.empty())
-            out.paths.push_back(toQString(i.from));
+            touched(i.from);
         if (r.kind == OpKind::Recycle && !undoing)
             continue; // `to` is inside the trash
         if (!i.to.empty()) {
-            out.paths.push_back(toQString(i.to));
-            if (out.firstNew.isEmpty() && i.why == Why::None)
+            touched(i.to);
+            if (i.why != Why::None)
+                continue;
+            if (out.firstNew.isEmpty()) {
                 out.firstNew = out.paths.back();
+                newIn = qtx::parentPath(i.to);
+            }
+            if (qtx::parentPath(i.to) == newIn)
+                out.newNames.push_back(fileNameOf(out.paths.back()));
         }
     }
     return out;
 }
-
-} // namespace
 
 // Runs `work` and then `then` on the UI thread: at once for a few items, and otherwise by
 // way of a worker, because a folder can have 100,000 files and a frame has 16 ms.
@@ -159,6 +174,7 @@ void OpsController::put(const QStringList &paths, bool cut)
                 return; // copied something else since, or pasted it already
             cut_ = std::move(made.cut);
             putting_ = true;
+            lastMark_ = mark;
             QGuiApplication::clipboard()->setMimeData(made.mime.release());
             putting_ = false;
             pending_ = false;
@@ -172,11 +188,16 @@ void OpsController::put(const QStringList &paths, bool cut)
 void OpsController::clipboardChanged()
 {
     ++clipboardTurn_;
-    if (!putting_ && !pending_) { // did another window or program copy something?
+    if (!putting_) { // did another window or program copy something?
         const QMimeData *now = QGuiApplication::clipboard()->mimeData();
+        const QByteArray mark = clipboard::markOf(now);
+        if (pending_ && !mark.isEmpty() && mark == lastMark_)
+            return; // news of what we put there before; the next is on its way
         canPaste_ = clipboard::hasFiles(now);
-        if (!own_.mark.isEmpty() && clipboard::markOf(now) != own_.mark)
+        if (!own_.mark.isEmpty() && mark != own_.mark) {
+            pending_ = false;
             forgetOwn();
+        }
     }
     Q_EMIT stateChanged();
 }
@@ -361,7 +382,7 @@ void OpsController::done(const std::shared_ptr<Job> &job, qtx::OpResult result)
     prepare<Summary>(
         qsizetype(r->items.size()), [r, undoing = job->undoing] { return summarise(*r, undoing); },
         [this, job, r](Summary &s) {
-            report(job, *r, s.paths, s.firstNew, s.noBin);
+            report(job, *r, s);
             if (r->items.size() > size_t(kFew)) {
                 discard(std::move(*r));
                 discard(std::exchange(job->paths, {}));
@@ -369,9 +390,9 @@ void OpsController::done(const std::shared_ptr<Job> &job, qtx::OpResult result)
         });
 }
 
-void OpsController::report(const std::shared_ptr<Job> &job, qtx::OpResult &r, const QStringList &paths,
-                           const QString &firstNew, const std::vector<std::string> &noBin)
+void OpsController::report(const std::shared_ptr<Job> &job, qtx::OpResult &r, const Summary &s)
 {
+    const std::vector<std::string> &noBin = s.noBin;
     if (!noBin.empty()) { // a question, not a failure
         std::erase_if(r.problems, [&](const qtx::OpItem &i) { return i.why == Why::NoTrash; });
         r.problemCount -= std::min<uint64_t>(r.problemCount, noBin.size());
@@ -387,8 +408,8 @@ void OpsController::report(const std::shared_ptr<Job> &job, qtx::OpResult &r, co
     if (r.problemCount)
         fail(job, r);
     end(job);
-    if (!paths.isEmpty())
-        Q_EMIT finished(paths, firstNew);
+    if (!s.paths.isEmpty())
+        Q_EMIT finished(s.paths, s.firstNew, s.folders, s.newNames);
     if (!r.problemCount && (r.done || r.aborted || noBin.empty()) && !job->undoing)
         Q_EMIT message(optext::finished(r), r.undoId != 0);
     if (job->undoing && !r.problemCount) {

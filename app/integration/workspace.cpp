@@ -136,8 +136,10 @@ void Workspace::connectOps()
     connect(ops_, &OpsController::finished, this, &Workspace::settled);
     connect(ops_, &OpsController::aboutToChange, this, [this](const QStringList &paths) {
         // Windows does not move or delete a file that the preview has open.
-        holdAll_ = holdAll_ || paths.isEmpty();
-        held_.unite(QSet<QString>(paths.begin(), paths.end()));
+        // For many, holding everything is cheaper than telling them apart.
+        holdAll_ = holdAll_ || paths.isEmpty() || paths.size() > 1000;
+        if (!holdAll_)
+            held_.unite(QSet<QString>(paths.begin(), paths.end()));
         for (const FileItem &item : targets(1)) {
             if (holdAll_ || held_.contains(item.path))
                 preview_->clear();
@@ -173,24 +175,16 @@ void Workspace::connectOps()
     QMetaObject::invokeMethod(this, changed, Qt::QueuedConnection);
 }
 
-void Workspace::settled(const QStringList &paths, const QString &firstNew)
+void Workspace::settled(const QStringList &, const QString &firstNew, const QStringList &folders, const QStringList &newNames)
 {
     const QString here = window_.page().controller().path();
-    QSet<QString> parents;
-    for (const QString &path : paths)
-        parents.insert(parentOf(path));
+    QSet<QString> parents(folders.begin(), folders.end());
     if (parents.remove(here)) {
         if (!firstNew.isEmpty() && parentOf(firstNew) == here) {
-            if (newFolderIn_ == here) {
+            if (newFolderIn_ == here)
                 window_.reveal(firstNew, !window_.isMapShown());
-            } else {
-                QStringList names{fileNameOf(firstNew)};
-                for (const QString &path : paths) {
-                    if (path != firstNew && parentOf(path) == here)
-                        names.append(fileNameOf(path));
-                }
-                window_.page().reveal(names);
-            }
+            else
+                window_.page().reveal(newNames);
         }
         window_.page().controller().refresh(); // sooner than the watcher
     }

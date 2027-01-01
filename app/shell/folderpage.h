@@ -46,8 +46,10 @@ private:
     void fail(const QString &path, const qtx::Status &);
     void updateState();
     void tryReveal();
+    void select(IndexRanges found, int first);
     void showWidget(QWidget *); // takes the focus along
 
+    AppContext &ctx_;
     TabController *controller_;
     FileView *view_;
     StatePanel *state_;
@@ -55,6 +57,7 @@ private:
     QStackedLayout *stack_;
     QString later_;
     QStringList reveal_; // what is still to be selected, the current one first
+    qtx::CancelToken matching_; // looks for many names away from the UI thread
     bool revealRename_ = false, revealed_ = false, selecting_ = false;
     QElapsedTimer openClock_, revealClock_;
     bool opening_ = false, complete_ = false;

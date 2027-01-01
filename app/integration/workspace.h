@@ -47,7 +47,7 @@ private:
 
     void updatePreview();
     void moveInFiles(Qt::Key);
-    void settled(const QStringList &paths, const QString &firstNew);
+    void settled(const QStringList &paths, const QString &firstNew, const QStringList &folders, const QStringList &newNames);
     void showMapMenu(QPoint global, const QString &path);
     void followFolder(const QString &path);
     void askFastIndex();

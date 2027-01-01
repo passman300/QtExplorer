@@ -4,6 +4,8 @@
 #include "ops/optext.h"
 #include "ops/progressstrip.h"
 #include "theme/theme.h"
+#include "turnmeter.h"
+#include "view/format.h"
 
 #include <QPushButton>
 #include <QClipboard>
@@ -14,45 +16,6 @@
 #include <QtTest>
 
 using namespace Qt::StringLiterals;
-
-// The longest turn of the event loop while this existed. Counts the processor time of this
-// thread where the system can tell it, so that other programs make no difference.
-class TurnMeter : public QObject {
-public:
-    TurnMeter()
-    {
-        startTimer(0, Qt::PreciseTimer);
-        last_ = now();
-    }
-    double worstMs()
-    {
-        look();
-        return worst_;
-    }
-
-protected:
-    void timerEvent(QTimerEvent *) override { look(); }
-
-private:
-    void look()
-    {
-        const double t = now();
-        worst_ = qMax(worst_, t - last_);
-        last_ = t;
-    }
-    static double now()
-    {
-#ifdef Q_OS_LINUX
-        timespec t;
-        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
-        return double(t.tv_sec) * 1e3 + double(t.tv_nsec) / 1e6;
-#else
-        static QElapsedTimer clock = [] { QElapsedTimer c; c.start(); return c; }();
-        return double(clock.nsecsElapsed()) / 1e6;
-#endif
-    }
-    double last_ = 0, worst_ = 0;
-};
 
 class TestOps : public QObject {
     Q_OBJECT
@@ -220,15 +183,24 @@ private Q_SLOTS:
     void hugeSelectionsNeverStall()
     {
         constexpr int kCount = 100'000;
+#ifdef Q_OS_WIN
+        constexpr int kOnDisk = 2'000; // the shell needs milliseconds for each
+#else
+        constexpr int kOnDisk = kCount;
+#endif
         QFontMetrics(window_->font()).height(); // loads the fonts, which the window did long ago
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
         constexpr double kLimitMs = 160;
+#elif defined(Q_OS_WIN)
+        constexpr double kLimitMs = 100; // the clock on the wall, on a shared machine
 #else
         constexpr double kLimitMs = 16;
 #endif
         QStringList paths;
         for (int i = 0; i < kCount; ++i) {
             paths << at(u"many/a file with a name of common length "_s + QString::number(i) + u".txt"_s);
+            if (i >= kOnDisk)
+                continue;
             if (i == 0)
                 write(u"many/a file with a name of common length 0.txt"_s, {});
             else {
@@ -241,15 +213,18 @@ private Q_SLOTS:
             act();
             const bool ok = QTest::qWaitFor(until, 60'000);
             const double ms = meter.worstMs();
-            qInfo("%s %d items: longest turn %.1f ms", what, kCount, ms);
+            qInfo("%s %d items: longest turn %.1f ms", what, int(paths.size()), ms);
             return ok && ms < kLimitMs;
         };
         const QClipboard *board = QGuiApplication::clipboard();
-        const auto holds = [&](const char *word) {
-            return board->mimeData() && board->mimeData()->data(u"x-special/gnome-copied-files"_s).startsWith(word);
+        QByteArray before; // the mark of what the clipboard held
+        const auto replaced = [&] {
+            const QByteArray now = clipboard::markOf(board->mimeData());
+            return !now.isEmpty() && now != before;
         };
-        QVERIFY(timed("copy", [&] { ops_->copy(paths); QVERIFY(ops_->canPaste()); }, [&] { return holds("copy"); }));
-        QVERIFY(timed("cut", [&] { ops_->cut(paths); }, [&] { return holds("cut") && ops_->isCut(paths.back()); }));
+        QVERIFY(timed("copy", [&] { ops_->copy(paths); QVERIFY(ops_->canPaste()); }, replaced));
+        before = clipboard::markOf(board->mimeData());
+        QVERIFY(timed("cut", [&] { ops_->cut(paths); }, [&] { return replaced() && ops_->isCut(paths.back()); }));
         QVERIFY(ops_->canPaste() && ops_->isCut(paths.front()));
         QCOMPARE(clipboard::read(board->mimeData()).paths, paths);
         TurnMeter asked;
@@ -265,16 +240,24 @@ private Q_SLOTS:
         QTest::qWait(600);
         QCOMPARE(clipboard::read(board->mimeData()).paths, QStringList{at(u"one"_s)});
 
+        // And so does what another program copies in the meantime.
+        ops_->copy(paths);
+        QGuiApplication::clipboard()->setText(u"from elsewhere"_s);
+        QVERIFY(!ops_->canPaste());
+        QTest::qWait(600);
+        QCOMPARE(board->text(), u"from elsewhere"_s);
+
         QSignalSpy message(ops_, &OpsController::message);
+        paths.resize(kOnDisk);
         ops_->cut(paths);
         QVERIFY(timed("cut and paste", [&] { ops_->paste(at(u"Backup"_s)); }, [&] { return !ops_->busy(); }));
         QVERIFY(QDir(at(u"many"_s)).isEmpty() && !ops_->canPaste());
         QVERIFY(timed("undo", [&] { ops_->undo(); }, [&] { return !ops_->busy(); }));
         QVERIFY(timed("recycle", [&] { ops_->recycle(paths); }, [&] { return !ops_->busy(); }));
-        QCOMPARE(message.last()[0].toString(), u"Deleted 100,000 items"_s);
+        QCOMPARE(message.last()[0].toString(), u"Deleted %1 items"_s.arg(formatCount(kOnDisk)));
         QVERIFY(QDir(at(u"many"_s)).isEmpty());
         QVERIFY(timed("undo", [&] { ops_->undo(); }, [&] { return !ops_->busy(); }));
-        QCOMPARE(QDir(at(u"many"_s)).count() - 2, qsizetype(kCount));
+        QCOMPARE(QDir(at(u"many"_s)).count() - 2, qsizetype(kOnDisk));
     }
 
     void clipboardFormats()
