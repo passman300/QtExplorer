@@ -47,7 +47,7 @@ OpsController::OpsController(QWidget *window) : QObject(window), window_(window)
         [](qtx::Task t) { QMetaObject::invokeMethod(qApp, std::move(t), Qt::QueuedConnection); });
     connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, [this] {
         const QClipboard *board = QGuiApplication::clipboard();
-        if (!cut_.isEmpty() && !board->ownsClipboard()) { // did someone else copy something?
+        if (!cut_.isEmpty() && !putting_) { // did another window or program copy something?
             const clipboard::Files now = clipboard::read(board->mimeData());
             if (!now.cut || QSet<QString>(now.paths.begin(), now.paths.end()) != cut_)
                 cut_.clear();
@@ -78,8 +78,10 @@ void OpsController::put(const QStringList &paths, bool cut)
     if (paths.isEmpty())
         return;
     cut_ = cut ? QSet<QString>(paths.begin(), paths.end()) : QSet<QString>();
+    putting_ = true;
     QGuiApplication::clipboard()->setMimeData(
         clipboard::make(paths, cut ? clipboard::Intent::Cut : clipboard::Intent::Copy));
+    putting_ = false;
     Q_EMIT stateChanged();
 }
 
@@ -174,6 +176,12 @@ void OpsController::start(const std::shared_ptr<Job> &job)
         QGuiApplication::clipboard()->clear(); // a second paste of the same cut would find nothing
     }
     job->request.ownerWindow = ownerHandle();
+    if (job->request.kind != OpKind::Copy && job->request.kind != OpKind::NewFolder) {
+        QStringList paths;
+        for (const std::string &path : job->request.sources)
+            paths.append(toQString(path));
+        Q_EMIT aboutToChange(paths);
+    }
     job->token = ops_->start(
         job->request,
         [job](const qtx::OpProgress &p) {
@@ -420,6 +428,7 @@ void OpsController::history(bool redo)
         if (clean)
             Q_EMIT message(text, false);
     };
+    Q_EMIT aboutToChange({});
     job->token = redo ? ops_->redo(ownerHandle(), progress, result) : ops_->undo(ownerHandle(), progress, result);
     Q_EMIT stateChanged();
 }

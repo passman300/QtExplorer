@@ -294,6 +294,30 @@ void TreemapView::selectTile(int tile)
 #endif
 }
 
+std::optional<TreemapView::Item> TreemapView::selectedItem() const
+{
+    if (state_ != State::Map || !frame_ || stale_ || selected_ < 0)
+        return {};
+    const Tile &tile = frame_->tiles[size_t(selected_)];
+    if (tile.kind == Tile::Merged || tile.node == 0)
+        return {};
+    const auto &node = frame_->data->nodes[tile.node];
+    return Item{tilePath(selected_), node.attrs, node.bytes, node.mtimeMs};
+}
+
+void TreemapView::selectPath(const QString &path)
+{
+    if (!stale_ && frame_) {
+        const uint32_t node = findNode(*frame_->data, path);
+        for (size_t i = 0; node != UINT32_MAX && i < frame_->tiles.size(); ++i) {
+            if (frame_->tiles[i].node == node && frame_->tiles[i].kind != Tile::Merged)
+                return selectTile(int(i));
+        }
+    }
+    selectedPath_ = path;
+    selectedMerged_ = false;
+}
+
 QRect TreemapView::outline(int tile) const
 {
     return tile < 0 || !frame_ ? QRect() : frame_->tiles[size_t(tile)].rect.adjusted(-2, -2, 2, 2);

@@ -27,7 +27,7 @@ AppContext::AppContext(Options options, QObject *parent) : QObject(parent), opti
     index_ = std::make_unique<qtx::IndexService>(*jobs_, qtx::normalizePath(toNative(cache)), [this](const qtx::VolumeState &state) {
         volumes_.insert(toQString(state.root), state);
         Q_EMIT volumeChanged(state);
-    });
+    }, options_.launcher);
     places_ = {{u"Home"_s, QDir::homePath(), int(Glyph::Home)}};
     places_[0].path = toQString(qtx::normalizePath(toNative(places_[0].path)));
 }

@@ -142,7 +142,12 @@ void PreviewPane::load()
     if (selection_.isEmpty())
         return;
     if (selection_.size() > 1) {
-        presentSummary();
+        quint64 bytes = 0;
+        for (const Item &item : std::as_const(selection_)) {
+            if (item.size != UINT64_MAX) // a folder whose size is not known yet
+                bytes += item.size;
+        }
+        presentSummary(selection_.size(), bytes);
         return;
     }
     if (running_ >= kMaxRunning) { // every one of them hangs; look again when one may be back
@@ -257,19 +262,20 @@ void PreviewPane::present(const Item &item, PreviewContent content)
     Q_EMIT loaded(item.path);
 }
 
-void PreviewPane::presentSummary()
+void PreviewPane::showSummary(qsizetype items, quint64 bytes)
+{
+    clear();
+    presentSummary(items, bytes);
+}
+
+void PreviewPane::presentSummary(qsizetype items, quint64 bytes)
 {
     slow_.stop();
     busy_->setBusy(false);
     release();
     kind_ = Kind::Info;
     shown_ = true;
-    quint64 bytes = 0;
-    for (const Item &item : std::as_const(selection_)) {
-        if (item.size != UINT64_MAX) // a folder whose size is not known yet
-            bytes += item.size;
-    }
-    showMessage(tr("%L1 items, %2").arg(selection_.size()).arg(formatSize(bytes)));
+    showMessage(tr("%L1 items, %2").arg(items).arg(formatSize(bytes)));
     updateDetails();
     Q_EMIT loaded({});
 }

@@ -1,7 +1,8 @@
 # Every module directory is globbed, so parallel branches never touch this file.
 file(GLOB_RECURSE app_sources CONFIGURE_DEPENDS
     theme/*.cpp theme/*.h images/*.cpp images/*.h view/*.cpp view/*.h shell/*.cpp shell/*.h
-    ops/*.cpp ops/*.h preview/*.cpp preview/*.h treemap/*.cpp treemap/*.h overlay/*.cpp overlay/*.h)
+    ops/*.cpp ops/*.h preview/*.cpp preview/*.h treemap/*.cpp treemap/*.h overlay/*.cpp overlay/*.h
+    integration/*.cpp integration/*.h)
 if(WIN32)
     list(FILTER app_sources EXCLUDE REGEX "_linux\\.cpp$")
 else()
