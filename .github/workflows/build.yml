@@ -45,6 +45,9 @@ jobs:
         env:
           QTX_REAL_WINDOWS: 1 # also run what needs a real NTFS volume and an administrator
         run: ctest --test-dir build -LE "bench|real" --output-on-failure --timeout 180
+      - name: What the window tests said
+        if: failure()
+        run: Get-Content build/tests/ui/*.log | Select-String -NotMatch '^PASS'
       - name: Test the MFT scan and the helper on the real volume
         if: always()
         env:

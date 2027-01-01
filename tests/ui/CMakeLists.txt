@@ -8,7 +8,7 @@ foreach(source ${ui_tests})
     add_executable(${name} ${source})
     set_target_properties(${name} PROPERTIES AUTOMOC ON)
     target_link_libraries(${name} PRIVATE qtx_app Qt6::Test)
-    add_test(NAME ui.${name} COMMAND ${name})
+    add_test(NAME ui.${name} COMMAND ${name} -o -,txt -o ${name}.log,txt)
     set_tests_properties(ui.${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
     if(name MATCHES "_win$") # these want the real clipboard and desktop
         set_tests_properties(ui.${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")

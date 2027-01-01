@@ -312,6 +312,7 @@ TEST(ipc, cancel_and_lost_helper)
     const MftScanResult r = f.scan(launcher, token);
     CHECK_EQ(r.status.err, Err::Cancelled);
     canceller.join();
+    std::this_thread::sleep_for(200ms); // the helper listens every 50 ms while the disk is silent
     const int reads = f.image->reads;
     release = true;
     launcher.join();

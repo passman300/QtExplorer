@@ -135,10 +135,27 @@ Tree collect(const VolumeIndex &index, const std::string &top)
     return out;
 }
 
-// Number of differences; says what the first ones are.
-size_t compare(const Tree &walk, const Tree &mft, const char *what)
+// A listing shows copies of a file's size and time that NTFS updates late, or only for the
+// name through which the file was written. The file itself knows better.
+bool listingIsStale(const std::string &path, const Node &mft)
 {
-    size_t missing = 0, extra = 0, size = 0, time = 0, attrs = 0, shown = 0;
+    const HANDLE h = CreateFileW(widePath(path).c_str(), FILE_READ_ATTRIBUTES,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    BY_HANDLE_FILE_INFORMATION f{};
+    const BOOL ok = GetFileInformationByHandle(h, &f);
+    CloseHandle(h);
+    const uint64_t size = mft.attrs & kDir ? 0 : (uint64_t(f.nFileSizeHigh) << 32) | f.nFileSizeLow;
+    const uint64_t ticks = (uint64_t(f.ftLastWriteTime.dwHighDateTime) << 32) | f.ftLastWriteTime.dwLowDateTime;
+    return ok && size == mft.size && (int64_t(ticks) - 116444736000000000) / 10000 == mft.mtimeMs;
+}
+
+// Number of differences; says what the first ones are.
+size_t compare(const std::string &top, const Tree &walk, const Tree &mft)
+{
+    size_t stale = 0, missing = 0, extra = 0, size = 0, time = 0, attrs = 0, shown = 0;
     const auto show = [&](const std::string &path, const char *how, const Node *a, const Node *b) {
         if (++shown > 25)
             return;
@@ -158,6 +175,10 @@ size_t compare(const Tree &walk, const Tree &mft, const char *what)
             continue;
         }
         const Node &b = at->second;
+        if (!(a == b) && a.attrs == b.attrs && listingIsStale(joinPath(top, path), b)) {
+            ++stale;
+            continue;
+        }
         size += a.size != b.size;
         time += a.mtimeMs != b.mtimeMs;
         attrs += a.attrs != b.attrs;
@@ -170,8 +191,9 @@ size_t compare(const Tree &walk, const Tree &mft, const char *what)
             show(path, "not in the walk", nullptr, &b);
         }
     }
-    std::printf("  %s: %zu walked, %zu in the MFT; missing %zu, extra %zu, size %zu, time %zu, attributes %zu\n", what,
-                walk.size(), mft.size(), missing, extra, size, time, attrs);
+    std::printf("  %s: %zu walked, %zu in the MFT; only the listing was stale %zu; missing %zu, extra %zu, "
+                "size %zu, time %zu, attributes %zu\n",
+                top.c_str(), walk.size(), mft.size(), stale, missing, extra, size, time, attrs);
     return missing + extra + size + time + attrs;
 }
 
@@ -290,7 +312,7 @@ struct Zoo {
                 test::fail(__FILE__, __LINE__, "the walk lacks " + n);
         }
         CHECK(walked.contains("junction") && !walked.contains("junction\\inside.txt"));
-        CHECK_EQ(compare(walked, scanned, "test folder"), 0u);
+        CHECK_EQ(compare(top, walked, scanned), 0u);
 
         // Several names of a file count once in the MFT, each time in a walk.
         const VolumeIndex::Reader w(*walk.index), m(index);
@@ -436,5 +458,5 @@ TEST(real_win, mft_agrees_with_the_walk_of_windows)
     }
     std::printf("  %zu names are only in the MFT\n", unseen);
     REQUIRE(walked.size() > 10000);
-    CHECK(compare(walked, scanned, "C:\\Windows") < walked.size() / 500);
+    CHECK(compare(windows, walked, scanned) < walked.size() / 500);
 }

@@ -116,10 +116,13 @@ Status statusOf(HRESULT hr)
 // Lives on the stack of runShell(), which unadvises it before returning.
 class Sink final : public IFileOperationProgressSink {
 public:
-    Sink(Work &w, Verb verb, std::vector<ShellItem> &items) : w_(w), verb_(verb), items_(items)
+    Sink(Work &w, Verb verb, std::vector<ShellItem> &items) : w_(w), verb_(verb), items_(items) {}
+    // Reports about `path` are about this item. The shell spells paths in its own way: it
+    // turns C:\Users\RUNNER~1 into the long name, for one.
+    void expect(const std::string &path, size_t item)
     {
-        for (size_t i = 0; i < items.size(); ++i)
-            index_[pathKey(verb == Verb::NewFolder ? items[i].to : items[i].from)] = i;
+        if (!path.empty())
+            index_[pathKey(path)] = item;
     }
     bool wouldNuke = false;
 
@@ -299,7 +302,8 @@ void runShell(Work &w, Verb verb, std::vector<ShellItem> &items, void *ownerWind
     Com<IShellItem> folder;
     std::string folderPath;
     bool any = false;
-    for (ShellItem &item : items) {
+    for (size_t i = 0; i < items.size(); ++i) {
+        ShellItem &item = items[i];
         Com<IShellItem> source;
         hr = verb == Verb::NewFolder ? S_OK : shellItem(item.from, source);
         if (SUCCEEDED(hr) && (verb == Verb::Copy || verb == Verb::Move || verb == Verb::NewFolder)
@@ -309,6 +313,9 @@ void runShell(Work &w, Verb verb, std::vector<ShellItem> &items, void *ownerWind
         }
         const std::wstring name = wide(baseName(item.to));
         if (SUCCEEDED(hr)) {
+            sink.expect(verb == Verb::NewFolder ? item.to : item.from, i);
+            sink.expect(verb == Verb::NewFolder ? joinPath(pathOf(folder.get()), baseName(item.to))
+                                                : pathOf(source.get()), i);
             switch (verb) {
             case Verb::Copy: hr = op->CopyItem(source.get(), folder.get(), name.c_str(), nullptr); break;
             case Verb::Move: hr = op->MoveItem(source.get(), folder.get(), name.c_str(), nullptr); break;
@@ -335,9 +342,9 @@ void runShell(Work &w, Verb verb, std::vector<ShellItem> &items, void *ownerWind
                 continue;
             if (sink.wouldNuke) {
                 item.why = Why::NoTrash;
-            } else if (FAILED(hr) && !aborted) {
-                item.why = whyOfResult(hr);
-                item.status = statusOf(hr);
+            } else if (!aborted) { // nobody told us about it; do not call that a cancel
+                item.why = FAILED(hr) ? whyOfResult(hr) : Why::Io;
+                item.status = FAILED(hr) ? statusOf(hr) : Status{Err::Io, 0};
             }
         }
     }
