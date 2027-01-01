@@ -1,0 +1,65 @@
+name: build
+
+on:
+  push:
+    branches: [main, "rebuild/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: msvc
+            arch: win64_msvc2022_64
+          - name: mingw
+            arch: win64_mingw
+            tools: tools_mingw1310
+    name: windows-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.9.1"
+          arch: ${{ matrix.arch }}
+          modules: qtmultimedia qtpdf
+          tools: ${{ matrix.tools }}
+          cache: true
+          add-tools-to-path: true
+      - if: matrix.name == 'msvc'
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release ${{ matrix.name == 'mingw' && '-DCMAKE_CXX_COMPILER=g++' || '-DCMAKE_CXX_COMPILER=cl' }}
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build -LE bench --output-on-failure --timeout 180
+      - name: Benchmarks (reported, not enforced on shared runners)
+        if: always()
+        continue-on-error: true
+        run: build/bench/qtx_bench all --scale 10
+      - name: Package
+        if: success() && matrix.name == 'msvc'
+        run: cmake --install build --prefix dist
+      - uses: actions/upload-artifact@v4
+        if: success() && matrix.name == 'msvc'
+        with:
+          name: QtExplorer-windows
+          path: dist
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build qt6-base-dev libqt6svg6-dev qt6-multimedia-dev qt6-pdf-dev libgl1-mesa-dev
+      - run: cmake -S . -B build -G Ninja && cmake --build build
+      - run: ctest --test-dir build -LE bench --output-on-failure --timeout 180

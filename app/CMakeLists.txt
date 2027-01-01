@@ -23,3 +23,17 @@ endif()
 
 add_executable(QtExplorer WIN32 main.cpp)
 target_link_libraries(QtExplorer PRIVATE qtx_app)
+
+install(TARGETS QtExplorer RUNTIME DESTINATION bin)
+if(TARGET qtxmedia)
+    install(TARGETS qtxmedia LIBRARY DESTINATION bin)
+endif()
+if(WIN32)
+    # Collects the Qt libraries, so that the installed folder runs on any PC.
+    get_target_property(qmake_path Qt6::qmake IMPORTED_LOCATION)
+    get_filename_component(qt_bin ${qmake_path} DIRECTORY)
+    install(CODE "
+        file(GLOB programs \"\${CMAKE_INSTALL_PREFIX}/bin/QtExplorer.exe\" \"\${CMAKE_INSTALL_PREFIX}/bin/*qtxmedia.dll\")
+        execute_process(COMMAND \"${qt_bin}/windeployqt.exe\" --release --no-translations \${programs}
+                        COMMAND_ERROR_IS_FATAL ANY)")
+endif()

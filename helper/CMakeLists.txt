@@ -19,5 +19,6 @@ if(MSVC)
 else()
     target_link_options(qtx_idxhelper PRIVATE -static)
 endif()
-# The app looks for it beside itself.
+# The app looks for it beside itself, also when it runs from the build directory.
+set_target_properties(qtx_idxhelper PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/app)
 install(TARGETS qtx_idxhelper RUNTIME DESTINATION bin)
