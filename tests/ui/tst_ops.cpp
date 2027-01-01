@@ -5,6 +5,7 @@
 #include "ops/progressstrip.h"
 #include "theme/theme.h"
 
+#include <QPushButton>
 #include <QClipboard>
 #include <QMimeData>
 #include <QSignalSpy>
@@ -48,7 +49,7 @@ class TestOps : public QObject {
         }, 5000);
         return found;
     }
-    void press(QDialog *d, const char *name) { d->findChild<OpButton *>(QLatin1String(name))->click(); }
+    void press(QDialog *d, const char *name) { d->findChild<QPushButton *>(QLatin1String(name))->click(); }
     void shot(QWidget *w, const QString &name)
     {
         const QString out = qEnvironmentVariable("QTX_SHOTS");

@@ -1,5 +1,5 @@
 #include "index/indexservice.h"
-#include "preview/format.h"
+#include "view/format.h"
 #include "treemap/treemapview.h"
 
 #include <QAbstractButton>
@@ -203,7 +203,7 @@ private Q_SLOTS:
         onState_ = [&view](const qtx::VolumeState &s) { view.setVolumeState(s); };
         index_->open(tree_.toStdString());
         QTRY_VERIFY(mapReady(view));
-        QVERIFY(tile(view, qPrintable(QStringLiteral("film.mp4, ") + sizeText(900'000) + QStringLiteral(", Today "))) >= 0);
+        QVERIFY(tile(view, qPrintable(QStringLiteral("film.mp4, ") + formatSize(900'000) + QStringLiteral(", Today "))) >= 0);
         QVERIFY(tile(view, "30 small items") >= 0 || tile(view, "tiny") < 0);
     }
 
@@ -245,7 +245,7 @@ private Q_SLOTS:
         QVERIFY(film >= 0 && docs >= 0 && zip >= 0);
         QTest::mouseMove(&view, centre(view, film));
         QTRY_VERIFY(!hovered.isEmpty());
-        QVERIFY(hovered.last()[0].toString().startsWith(QStringLiteral("film.mp4, ") + sizeText(900'000)));
+        QVERIFY(hovered.last()[0].toString().startsWith(QStringLiteral("film.mp4, ") + formatSize(900'000)));
 
         QTest::mouseClick(&view, Qt::LeftButton, {}, centre(view, zip));
         QCOMPARE(view.selectedPath(), tree_ + QStringLiteral("/backup.zip"));
@@ -349,7 +349,7 @@ private Q_SLOTS:
         const int zip = tile(view, "backup.zip");
         QAccessibleInterface *item = map->child(zip);
         QVERIFY(item && item->isValid());
-        QVERIFY(item->text(QAccessible::Name).startsWith(QStringLiteral("backup.zip, ") + sizeText(500'000)));
+        QVERIFY(item->text(QAccessible::Name).startsWith(QStringLiteral("backup.zip, ") + formatSize(500'000)));
         QCOMPARE(item->parent(), map);
         QCOMPARE(map->indexOfChild(item), zip);
         QVERIFY(!item->state().selected);

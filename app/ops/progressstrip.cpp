@@ -1,12 +1,14 @@
 #include "ops/progressstrip.h"
 
 #include "ops/opwidgets.h"
+#include "view/format.h"
 #include "ops/optext.h"
-#include "theme/theme.h"
+#include "theme/controls.h"
 
 #include <QAccessible>
 #include <QPainter>
 #include <QPointer>
+#include <QPushButton>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -31,10 +33,10 @@ JobRow::JobRow(const QString &title, QWidget *parent) : QWidget(parent), title_(
     connect(&Theme::instance(), &Theme::changed, this, [this] { setFixedHeight(rowHeight()); update(); });
 }
 
-OpButton *JobRow::button(const QString &text, void (JobRow::*signal)())
+QPushButton *JobRow::button(const QString &text, void (JobRow::*signal)())
 {
-    auto *b = new OpButton(text, OpButton::Kind::Plain, this, 28, 72);
-    connect(b, &OpButton::clicked, this, signal);
+    auto *b = framedButton(text, "", this);
+    connect(b, &QPushButton::clicked, this, signal);
     return b;
 }
 
@@ -66,17 +68,17 @@ void JobRow::setProgress(const QString &title, const qtx::OpProgress &p)
     setAccessibleName(title);
     measure(p);
     if (p.bytesTotal) {
-        detail_ = optext::bytes(p.bytesDone) + u" of "_s + optext::bytes(p.bytesTotal);
+        detail_ = formatSize(p.bytesDone) + u" of "_s + formatSize(p.bytesTotal);
         if (samples_ > 1)
-            detail_ += u", "_s + optext::bytes(quint64(speed_)) + u"/s"_s;
+            detail_ += u", "_s + formatSize(quint64(speed_)) + u"/s"_s;
         if (samples_ > 6 && speed_ > 0) { // stable enough to promise something
             const auto left = quint64(double(p.bytesTotal - qMin(p.bytesDone, p.bytesTotal)) / speed_) + 1;
             detail_ += u", about "_s
-                + (left < 90 ? optext::number(left) + u" s"_s : optext::number((left + 30) / 60) + u" min"_s) + u" left"_s;
+                + (left < 90 ? formatCount(left) + u" s"_s : formatCount((left + 30) / 60) + u" min"_s) + u" left"_s;
         }
         fraction_ = qMin(1.0, double(p.bytesDone) / double(p.bytesTotal));
     } else {
-        detail_ = optext::fileName(optext::fromEngine(p.current));
+        detail_ = fileNameOf(toQString(p.current));
         fraction_ = p.total ? qMin(1.0, double(p.done) / double(p.total)) : -1;
     }
     update();
@@ -94,7 +96,7 @@ void JobRow::setFailed(const QString &title, const QString &detail, bool canRetr
     if (canRetry)
         buttons_.push_back(button(u"Try again"_s, &JobRow::retry));
     buttons_.push_back(button(u"Dismiss"_s, &JobRow::dismiss));
-    for (OpButton *b : buttons_)
+    for (QPushButton *b : buttons_)
         b->show();
     placeButtons();
     update();
@@ -108,7 +110,7 @@ void JobRow::paintEvent(QPaintEvent *)
     p.fillRect(rect(), failed_ ? tok(Tok::DangerBg) : tok(Tok::Surface));
     p.fillRect(0, 0, width(), 1, tok(Tok::Line));
     int right = width() - kPad;
-    for (const OpButton *b : buttons_)
+    for (const QPushButton *b : buttons_)
         right = qMin(right, b->x() - 12);
     const int w = right - kPad;
     const QFont &body = Theme::instance().font(failed_ ? TextStyle::Strong : TextStyle::Body);

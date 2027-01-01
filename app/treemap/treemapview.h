@@ -7,6 +7,8 @@
 #include <QTimer>
 #include <QWidget>
 
+#include <optional>
+
 class TreemapLegend;
 
 // Shows where the space in a folder goes. It has no navigation of its own: opening a folder
@@ -29,6 +31,16 @@ public:
 
     QString folder() const { return folder_; }
     QString selectedPath() const;
+    void selectPath(const QString &path); // now, or when the map that holds it arrives
+    struct Item {
+        QString path;
+        uint16_t attrs;
+        uint64_t size;
+        qint64 mtimeMs;
+    };
+    // The one file or folder that is selected. Empty for small items counted together and
+    // for the folder that the map is of.
+    std::optional<Item> selectedItem() const;
 
     // For accessibility and tests.
     const treemap::Frame *frame() const { return frame_.get(); }

@@ -1,9 +1,10 @@
 #include "preview/panels.h"
 
-#include "images/typeicon.h"
-#include "preview/panebutton.h"
-#include "preview/format.h"
+#include "theme/icons.h"
+#include "theme/controls.h"
+#include "view/format.h"
 
+#include <QPainter>
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QHBoxLayout>
@@ -215,6 +216,9 @@ TextPanel::TextPanel(QWidget *parent) : QWidget(parent)
     edit_->setDocument(empty_.get());
 }
 
+// The editor has a cursor in the document, and a worker takes the document apart.
+TextPanel::~TextPanel() { delete edit_; }
+
 void TextPanel::setDocument(std::shared_ptr<QTextDocument> document, bool truncated, int lines)
 {
     edit_->setDocument(document.get());
@@ -240,10 +244,7 @@ PlayerPanel::PlayerPanel(MediaPlugin &plugin, QWidget *parent) : QWidget(parent)
     icon_ = new QLabel(this);
     icon_->setAlignment(Qt::AlignCenter);
     const auto setIcon = [this] {
-        const qreal dpr = devicePixelRatioF();
-        QPixmap icon = typeIconPixmap(Tok::Audio, 0, qRound(64 * dpr));
-        icon.setDevicePixelRatio(dpr);
-        icon_->setPixmap(icon);
+        icon_->setPixmap(glyphPixmap(Glyph::AudioFile, tok(Tok::Audio), 64, devicePixelRatioF()));
     };
     setIcon();
     connect(&Theme::instance(), &Theme::changed, this, setIcon);
@@ -254,7 +255,8 @@ PlayerPanel::PlayerPanel(MediaPlugin &plugin, QWidget *parent) : QWidget(parent)
     info_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     info_->setContentsMargins(12, 8, 12, 8);
 
-    play_ = new PaneButton(tr("Play"), this);
+    play_ = new FlatButton(Glyph::None, tr("Play"), this);
+    play_->setSmall(true);
     play_->setFixedWidth(QFontMetrics(Theme::instance().font(TextStyle::Small))
                              .horizontalAdvance(tr("Pause")) + 20);
     seek_ = new ClickSlider(this);
@@ -344,16 +346,18 @@ void PlayerPanel::togglePlay()
 
 void PlayerPanel::updateTime()
 {
-    time_->setText(lengthText(position_) + QStringLiteral(" / ") + lengthText(length_));
+    time_->setText(formatLength(position_) + QStringLiteral(" / ") + formatLength(length_));
 }
 
 // ---- PdfPanel ----------------------------------------------------------------
 
 PdfPanel::PdfPanel(MediaPlugin &plugin, QWidget *parent) : QWidget(parent), pages_(plugin.createPages(this))
 {
-    previous_ = new PaneButton(tr("Previous"), this);
-    next_ = new PaneButton(tr("Next"), this);
-    fitWidth_ = new PaneButton(tr("Fit width"), this);
+    previous_ = new FlatButton(Glyph::None, tr("Previous"), this);
+    next_ = new FlatButton(Glyph::None, tr("Next"), this);
+    fitWidth_ = new FlatButton(Glyph::None, tr("Fit width"), this);
+    for (FlatButton *b : {previous_, next_, fitWidth_})
+        b->setSmall(true);
     fitWidth_->setCheckable(true);
     fitWidth_->setChecked(true);
     page_ = new QLabel(this);

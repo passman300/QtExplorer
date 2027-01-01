@@ -1,5 +1,6 @@
 #include "images/imagedecode.h"
 #include "images/imagestore.h"
+#include "theme/icons.h"
 #include "images/safefile.h"
 #include "core/types.h"
 #include "theme/theme.h"
@@ -281,15 +282,17 @@ private Q_SLOTS:
 
     void typeIcons()
     {
-        qtx::Jobs jobs(poster());
-        ImageStore store(jobs);
-        const QPixmap folder = store.typeIcon({}, qtx::kDir, 32), jpg = store.typeIcon(u"JPG", 0, 32);
+        const auto typeIcon = [](QStringView ext, quint16 attrs) {
+            const FileIcon icon = fileIcon(ext, attrs);
+            return glyphPixmap(icon.glyph, tok(icon.color), 32, 1);
+        };
+        const QPixmap folder = typeIcon({}, qtx::kDir), jpg = typeIcon(u"JPG", 0);
         QCOMPARE(folder.size(), QSize(32, 32));
         QVERIFY(folder.toImage() != jpg.toImage());
-        QVERIFY(jpg.toImage() != store.typeIcon(u"cpp", 0, 32).toImage());
-        QCOMPARE(store.typeIcon(u"jpg", 0, 32).cacheKey(), jpg.cacheKey());
+        QVERIFY(jpg.toImage() != typeIcon(u"cpp", 0).toImage());
+        QCOMPARE(typeIcon(u"jpg", 0).cacheKey(), jpg.cacheKey());
         Theme::instance().setMode(Theme::Mode::Dark);
-        QVERIFY(store.typeIcon(u"jpg", 0, 32).toImage() != jpg.toImage());
+        QVERIFY(typeIcon(u"jpg", 0).toImage() != jpg.toImage());
         Theme::instance().setMode(Theme::Mode::Light);
         QVERIFY(ImageStore::hasThumbnail(u"JPG"));
         QVERIFY(!ImageStore::hasThumbnail(u"txt"));

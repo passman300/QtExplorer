@@ -1,5 +1,6 @@
 #include "shell/application.h"
 
+#include "integration/workspace.h"
 #include "shell/addressbar.h"
 #include "shell/mainwindow.h"
 #include "theme/theme.h"
@@ -16,6 +17,8 @@ int runApplication(int argc, char **argv, std::function<void(MainWindow &)> read
     QApplication::setApplicationName(QStringLiteral("QtExplorer"));
     QApplication::setApplicationVersion(QStringLiteral("2.0.0"));
     Theme::install(app);
+
+    MainWindow::extend = &Workspace::attach;
 
     int result = 0;
     bool clean = true;

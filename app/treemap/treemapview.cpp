@@ -1,7 +1,7 @@
 #include "treemap/treemapview.h"
 
 #include "core/os.h"
-#include "preview/format.h"
+#include "view/format.h"
 #include "treemap/legend.h"
 #include "treemap/treemapaccessible.h"
 
@@ -20,13 +20,6 @@ namespace {
 // More than the largest screen can show. Above it the smallest items are counted together.
 constexpr uint32_t kMaxNodes = 250'000;
 constexpr int kSlowMs = 150; // nothing is said about waiting before this
-
-std::string utf8(const QString &s)
-{
-    const QByteArray b = s.toUtf8();
-    return {b.constData(), size_t(b.size())};
-}
-QString fromUtf8(const std::string &s) { return QString::fromUtf8(s.data(), qsizetype(s.size())); }
 
 } // namespace
 
@@ -81,12 +74,12 @@ void TreemapView::refresh()
         return;
     if (stale_ || !frame_)
         slow_.start();
-    query_ = index_.treemap(utf8(folder_), kMaxNodes, [this](auto nodes) { answer(std::move(nodes)); });
+    query_ = index_.treemap(toNative(folder_), kMaxNodes, [this](auto nodes) { answer(std::move(nodes)); });
 }
 
 void TreemapView::setVolumeState(const qtx::VolumeState &state)
 {
-    const std::string folder = qtx::normalizePath(utf8(folder_)), root = qtx::normalizePath(state.root);
+    const std::string folder = qtx::normalizePath(toNative(folder_)), root = qtx::normalizePath(state.root);
     if (folder_.isEmpty() || root.empty() || folder.size() < root.size()
         || !qtx::sameFileName(std::string_view(folder).substr(0, root.size()), root)
         || (folder.size() > root.size() && !qtx::isSeparator(root.back()) && !qtx::isSeparator(folder[root.size()])))
@@ -232,7 +225,7 @@ int TreemapView::tileAt(QPoint pos) const
 
 QString TreemapView::tilePath(int tile) const
 {
-    return tile < 0 ? QString() : fromUtf8(frame_->data->path(frame_->tiles[size_t(tile)].node));
+    return tile < 0 ? QString() : toQString(frame_->data->path(frame_->tiles[size_t(tile)].node));
 }
 
 QString TreemapView::tileText(int index) const
@@ -241,16 +234,16 @@ QString TreemapView::tileText(int index) const
         return {};
     const Tile &tile = frame_->tiles[size_t(index)];
     const auto &node = frame_->data->nodes[tile.node];
-    const QString name = tile.kind == Tile::Merged ? treemap::mergedText(tile) : fromUtf8(node.name);
-    QString text = tr("%1, %2", "name, size").arg(name, sizeText(tile.bytes));
+    const QString name = tile.kind == Tile::Merged ? treemap::mergedText(tile) : toQString(node.name);
+    QString text = tr("%1, %2", "name, size").arg(name, formatSize(tile.bytes));
     if (tile.kind != Tile::Merged && node.mtimeMs)
-        text += QStringLiteral(", ") + dateText(node.mtimeMs);
+        text += QStringLiteral(", ") + formatDate(node.mtimeMs);
     return text;
 }
 
 uint32_t TreemapView::findNode(const treemap::Data &map, const QString &path) const
 {
-    const std::string want = utf8(path), &root = map.nodes.front().name;
+    const std::string want = toNative(path), &root = map.nodes.front().name;
     if (want == root)
         return 0;
     if (!want.starts_with(root))
@@ -299,6 +292,30 @@ void TreemapView::selectTile(int tile)
         QAccessible::updateAccessibility(&event);
     }
 #endif
+}
+
+std::optional<TreemapView::Item> TreemapView::selectedItem() const
+{
+    if (state_ != State::Map || !frame_ || stale_ || selected_ < 0)
+        return {};
+    const Tile &tile = frame_->tiles[size_t(selected_)];
+    if (tile.kind == Tile::Merged || tile.node == 0)
+        return {};
+    const auto &node = frame_->data->nodes[tile.node];
+    return Item{tilePath(selected_), node.attrs, node.bytes, node.mtimeMs};
+}
+
+void TreemapView::selectPath(const QString &path)
+{
+    if (!stale_ && frame_) {
+        const uint32_t node = findNode(*frame_->data, path);
+        for (size_t i = 0; node != UINT32_MAX && i < frame_->tiles.size(); ++i) {
+            if (frame_->tiles[i].node == node && frame_->tiles[i].kind != Tile::Merged)
+                return selectTile(int(i));
+        }
+    }
+    selectedPath_ = path;
+    selectedMerged_ = false;
 }
 
 QRect TreemapView::outline(int tile) const

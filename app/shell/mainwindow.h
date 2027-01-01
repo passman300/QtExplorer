@@ -45,15 +45,17 @@ public:
 
     void openPath(const QString &path, const QString &select = {}); // in the current tab
     void openInNewTab(const QString &path, bool activate = false);
+    void openFile(const QString &path); // with its program
     void restoreTabs(); // of the last session, or the home folder
 
-    // ---- what is shown ----
+    // ---- what is shown ---- (nothing counts as selected while the map hides the files)
     FolderPage &page() const;
     FileView &view() const;
     QString currentFolder() const; // of the files on screen
     int selectionCount() const;
     QStringList selectedPaths() const;
     QVector<FileItem> selectedItems(int most) const; // the first `most`
+    quint64 selectedBytes(bool *incomplete = nullptr) const; // incomplete: a folder's size is not known
     Sidebar &sidebar() const { return *sidebar_; }
     AddressBar &addressBar() const { return *address_; }
     QLineEdit &filterField() const { return *filter_; }
@@ -65,6 +67,10 @@ public:
     void setDropsEnabled(bool);                // connect dropRequested first
     void setPreviewWidget(QWidget *);          // adds the `preview` command
     void setMapWidget(QWidget *);              // adds the `map` command
+    void setMapShown(bool);
+    void setPreviewEnlarged(bool);             // the preview takes the place of the files
+    bool isPreviewEnlarged() const { return enlarged_; }
+    void setCloseGuard(std::function<bool()> mayClose) { mayClose_ = std::move(mayClose); }
     void addBottomStrip(QWidget *);            // above the status bar; the strip hides itself
     void showMessage(const QString &text, const QString &action = {}, std::function<void()> run = {});
     void setStatusHint(const QString &text);   // such as what is under the pointer in the map
@@ -75,6 +81,7 @@ public:
     bool isMapShown() const;
     bool isPreviewShown() const;
     void thumbnailsChanged();
+    QAction *addTo(QMenu *, const Command &) const;
 
 Q_SIGNALS:
     void selectionChanged();                    // coalesced; also after another folder opened
@@ -82,6 +89,7 @@ Q_SIGNALS:
     void folderContentChanged();                // the files on screen were read again
     void mapVisibleChanged(bool);
     void previewVisibleChanged(bool);
+    void previewEnlargedChanged(bool);
     void renameRequested(const QString &path, const QString &newName);
     void dropRequested(const QMimeData *, Qt::DropAction, const QString &destDir);
 
@@ -116,7 +124,6 @@ private:
 
     void activateItem(int index, Qt::KeyboardModifiers);
     void openSelection(bool inTabs);
-    void openFile(const QString &path);
     void openFiles(const QStringList &paths);
     void setMode(FileView::Mode);
     void stepMode(int by);
@@ -126,14 +133,12 @@ private:
     bool sidebarShown() const;
     void layoutSidebar();
     void setPreviewShown(bool);
-    void setMapShown(bool);
     void applyFilter(const QString &);
     void focusFilter();
     void moveRegion(bool next);
     void showShortcuts();
 
     void fillMenu(QMenu *, std::initializer_list<QAnyStringView> ids) const;
-    QAction *addTo(QMenu *, const Command &) const;
     void showFileMenu(QPoint global, bool onItem);
     void fillSortMenu(QMenu *) const;
     void fillViewMenu(QMenu *) const;
@@ -167,5 +172,8 @@ private:
 
     QVector<FolderPage *> order_; // pages in tab order
     QVector<Closed> closed_;
+    std::function<bool()> mayClose_;
+    QList<int> sizesBefore_; // the preview was enlarged
+    bool enlarged_ = false;
     bool sidebarOver_ = false, filterOpen_ = false, selectionPending_ = false;
 };

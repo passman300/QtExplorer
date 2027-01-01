@@ -44,6 +44,9 @@ public:
     QWidget *progressStrip(); // hidden while idle
 
 Q_SIGNALS:
+    // Just before files are moved, renamed or deleted, so that others can let go of them.
+    // Empty for undo and redo, which do not say what they will touch.
+    void aboutToChange(const QStringList &paths);
     void finished(QStringList createdOrChangedPaths, QString firstNewPath);
     void message(QString text, bool undoable);
     void stateChanged(); // canPaste, isCut, canUndo, canRedo, busy
@@ -66,6 +69,7 @@ private:
     QWidget *window_;
     ProgressStrip *strip_;
     QSet<QString> cut_;
+    bool putting_ = false;
     int running_ = 0;
     std::unique_ptr<qtx::FileOps> ops_;
 };

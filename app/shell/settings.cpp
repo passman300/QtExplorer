@@ -45,6 +45,8 @@ Settings Settings::load()
     v.pins = s.value(u"sidebar/pins"_s).toStringList();
     v.previewWidth = readWidth(s, u"preview/width"_s, v.previewWidth, 240, 560);
     v.preview = s.value(u"preview/visible"_s, false).toBool();
+    v.searches = s.value(u"history/searches"_s).toStringList().mid(0, 8);
+    v.recent = s.value(u"history/folders"_s).toStringList().mid(0, 30);
     return v;
 }
 
@@ -68,5 +70,7 @@ void Settings::save() const
     s.setValue(u"sidebar/pins"_s, pins);
     s.setValue(u"preview/width"_s, previewWidth);
     s.setValue(u"preview/visible"_s, preview);
+    s.setValue(u"history/searches"_s, searches);
+    s.setValue(u"history/folders"_s, recent);
     s.sync();
 }

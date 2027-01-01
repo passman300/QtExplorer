@@ -36,6 +36,7 @@ std::function<void(MainWindow &)> MainWindow::extend;
 namespace {
 
 constexpr int kNarrow = 900, kVeryNarrow = 720;
+constexpr int kPreviewMost = 560;
 constexpr int kMaxOpenedAtOnce = 15, kMaxClosed = 20;
 
 class Region : public QWidget { // a strip with one background colour
@@ -226,7 +227,7 @@ void MainWindow::buildUi()
     connect(splitter_, &QSplitter::splitterMoved, this, [this] {
         if (!sidebarOver_ && !sidebar_->isHidden())
             ctx_.settings.sidebarWidth = sidebar_->width();
-        if (preview_ && !preview_->isHidden())
+        if (preview_ && !preview_->isHidden() && !enlarged_)
             ctx_.settings.previewWidth = preview_->width();
     });
 }
@@ -401,7 +402,12 @@ void MainWindow::bindShortcuts()
             if (key.isEmpty())
                 continue;
             auto *shortcut = new QShortcut(key, this);
-            connect(shortcut, &QShortcut::activated, this, [this, id = c.id] { commands_->run(id); });
+            connect(shortcut, &QShortcut::activated, this, [this, key, id = c.id] {
+                // Space presses a focused button, whatever else it means in the window.
+                if (auto *button = qobject_cast<QAbstractButton *>(focusWidget()); button && key == QKeySequence(Qt::Key_Space))
+                    return button->click();
+                commands_->run(id);
+            });
             shortcuts_.append(shortcut);
         }
     }
@@ -828,7 +834,7 @@ void MainWindow::resizeEvent(QResizeEvent *e)
     body_->layout()->activate();
     layoutSidebar();
     if (preview_)
-        preview_->setVisible(ctx_.settings.preview && !narrow);
+        preview_->setVisible(enlarged_ || (ctx_.settings.preview && !narrow));
     loading_->setGeometry(0, addressRow_->geometry().bottom(), body_->width(), 2);
     commands_->refresh();
 }
@@ -857,7 +863,7 @@ void MainWindow::setPreviewWidget(QWidget *w)
 {
     preview_ = w;
     w->setMinimumWidth(240);
-    w->setMaximumWidth(560);
+    w->setMaximumWidth(kPreviewMost);
     splitter_->addWidget(w);
     splitter_->setStretchFactor(splitter_->count() - 1, 0);
     w->setVisible(ctx_.settings.preview && width() >= kNarrow);
@@ -866,10 +872,11 @@ void MainWindow::setPreviewWidget(QWidget *w)
                     .enabled = [this] { return width() >= kNarrow; }, .checked = [this] { return isPreviewShown(); }, .glyph = Glyph::Preview});
 }
 
-bool MainWindow::isPreviewShown() const { return preview_ && !preview_->isHidden(); }
+bool MainWindow::isPreviewShown() const { return preview_ && !enlarged_ && !preview_->isHidden(); }
 
 void MainWindow::setPreviewShown(bool on)
 {
+    setPreviewEnlarged(false);
     ctx_.settings.preview = on;
     preview_->setVisible(on);
     commands_->refresh();
@@ -888,11 +895,43 @@ bool MainWindow::isMapShown() const { return map_ && content_->currentWidget() =
 
 void MainWindow::setMapShown(bool on)
 {
+    if (!map_ || on == isMapShown())
+        return;
+    setPreviewEnlarged(false);
     content_->setCurrentWidget(on ? map_ : pages_);
     (on ? map_ : page().focusTarget())->setFocus();
     status_->setHint({});
-    commands_->refresh();
+    selectionMoved();
     Q_EMIT mapVisibleChanged(on);
+}
+
+// The files and the map keep their state; the splitter gives their room to the preview.
+void MainWindow::setPreviewEnlarged(bool on)
+{
+    if (!preview_ || on == enlarged_)
+        return;
+    enlarged_ = on;
+    if (on) {
+        sizesBefore_ = splitter_->sizes();
+        preview_->setMaximumWidth(QWIDGETSIZE_MAX);
+        preview_->show();
+        content_->hide();
+        const int side = sidebar_->isHidden() || sidebarOver_ ? 0 : sidebar_->width();
+        QList<int> sizes(splitter_->count(), 0);
+        sizes[splitter_->indexOf(preview_)] = splitter_->width() - side - (side ? splitter_->handleWidth() : 0);
+        if (const int at = splitter_->indexOf(sidebar_); at >= 0)
+            sizes[at] = side;
+        splitter_->setSizes(sizes);
+        preview_->setFocus(Qt::OtherFocusReason);
+    } else {
+        content_->show();
+        (isMapShown() ? map_ : page().focusTarget())->setFocus();
+        preview_->setMaximumWidth(kPreviewMost);
+        preview_->setVisible(ctx_.settings.preview && width() >= kNarrow);
+        splitter_->setSizes(sizesBefore_);
+    }
+    commands_->refresh();
+    Q_EMIT previewEnlargedChanged(on);
 }
 
 void MainWindow::addBottomStrip(QWidget *w) { strips_->addWidget(w); }
@@ -910,9 +949,13 @@ void MainWindow::reveal(const QString &path, bool rename)
 }
 
 void MainWindow::renameFailed(const QString &path, const QString &reason) { view().showRenameError(path, reason); }
-void MainWindow::thumbnailsChanged() { view().thumbnailsChanged(); }
+void MainWindow::thumbnailsChanged()
+{
+    if (!order_.isEmpty())
+        view().thumbnailsChanged();
+}
 
-int MainWindow::selectionCount() const { return order_.isEmpty() || !view().snapshot().view ? 0 : view().selection().count(); }
+int MainWindow::selectionCount() const { return order_.isEmpty() || isMapShown() || !view().snapshot().view ? 0 : view().selection().count(); }
 QStringList MainWindow::selectedPaths() const { return selectionCount() ? view().selectedPaths() : QStringList(); }
 
 QVector<FileItem> MainWindow::selectedItems(int most) const
@@ -928,6 +971,22 @@ QVector<FileItem> MainWindow::selectedItems(int most) const
         }
     }
     return out;
+}
+
+quint64 MainWindow::selectedBytes(bool *incomplete) const
+{
+    quint64 bytes = 0;
+    bool unknown = false;
+    if (selectionCount()) {
+        const FolderSnapshot &s = view().snapshot();
+        view().selection().forEach([&](int i) {
+            const uint64_t size = s.sizeOf(s.view->rows[size_t(i)]);
+            size == qtx::kUnknownSize ? void(unknown = true) : void(bytes += size);
+        });
+    }
+    if (incomplete)
+        *incomplete = unknown;
+    return bytes;
 }
 
 // ---- menus ----
@@ -1138,6 +1197,8 @@ void MainWindow::syncSession()
 
 void MainWindow::closeEvent(QCloseEvent *e)
 {
+    if (mayClose_ && !mayClose_())
+        return e->ignore();
     syncSession();
     ctx_.saveSettings();
     e->accept();
@@ -1165,15 +1226,11 @@ void MainWindow::updateSummary()
     const FolderSnapshot &s = view().snapshot();
     if (!s.view)
         return status_->setSummary({});
-    const int total = int(s.view->rows.size()), chosen = view().selection().count();
+    const int total = int(s.view->rows.size()), chosen = selectionCount();
     if (chosen == 0)
         return status_->setSummary(plural(quint64(total), "item", "items"));
-    uint64_t bytes = 0;
     bool unknown = false;
-    view().selection().forEach([&](int i) {
-        const uint64_t size = s.sizeOf(s.view->rows[size_t(i)]);
-        size == qtx::kUnknownSize ? void(unknown = true) : void(bytes += size);
-    });
+    const quint64 bytes = selectedBytes(&unknown);
     QString text = u"%1 of %2 selected"_s.arg(formatCount(quint64(chosen)), formatCount(quint64(total)));
     if (!unknown)
         text += u", "_s + formatSize(bytes);
@@ -1196,7 +1253,12 @@ void MainWindow::updateIndexState()
     const QString age = s->asOfMs ? formatDate(s->asOfMs, QDate::currentDate()) : QString();
     QString text;
     switch (s->phase) {
-    case qtx::VolumeState::Scanning: text = u"Indexing %1: %2"_s.arg(root, formatCount(s->entries)); break;
+    case qtx::VolumeState::Scanning:
+        if (s->fastScanning && !s->entries)
+            text = u"Waiting for permission to index %1"_s.arg(root);
+        else
+            text = u"Indexing %1: %2"_s.arg(root, formatCount(s->entries));
+        break;
     case qtx::VolumeState::Failed: text = age.isEmpty() ? u"Couldn't index %1"_s.arg(root) : u"Index from %1, couldn't update it"_s.arg(age); break;
     default: text = u"Index from %1"_s.arg(age);
     }

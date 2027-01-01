@@ -17,5 +17,5 @@ protected:
 
 private:
     TreemapView *view_;
-    std::array<class PaneButton *, 4> buttons_{};
+    std::array<class FlatButton *, 4> buttons_{};
 };

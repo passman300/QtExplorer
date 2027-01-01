@@ -28,6 +28,9 @@ constexpr char kUsage[] =
     "  paint [DIR]  frames while scrolling details and grid (needs qtx_uibench)\n"
     "  start [DIR]  process start to first painted folder (needs qtx_uibench)\n"
     "  all          everything above\n"
+#ifdef _WIN32
+    "  mft DRIVE    read the file table of an NTFS drive; asks for permission each time\n"
+#endif
     "  make DIR     only create files: --files N, --folders N (0 = flat)\n"
     "options: --files N  --folders N  --runs N  --scale X (times the budget)  --json\n"
     "Without DIR, folders are created once under the temp directory and kept.\n"
@@ -40,7 +43,11 @@ struct Case {
 constexpr Case kCases[] = {{"list", bench::listCase},     {"sort", bench::sortCase},
                            {"scan", bench::scanCase},     {"search", bench::searchCase},
                            {"apply", bench::applyCase},   {"cache", bench::cacheCase},
-                           {"paint", bench::paintCase},   {"start", bench::startCase}};
+                           {"paint", bench::paintCase},   {"start", bench::startCase},
+#ifdef _WIN32
+                           {"mft", bench::mftCase},
+#endif
+};
 
 std::vector<std::string> arguments(int argc, char **argv)
 {
@@ -105,7 +112,7 @@ int main(int argc, char **argv)
         } else {
             const size_t before = wanted.size();
             for (const Case &c : kCases) {
-                if (a == c.name || a == "all")
+                if (a == c.name || (a == "all" && std::strcmp(c.name, "mft") != 0))
                     wanted.push_back(c);
             }
             if (wanted.size() > before)

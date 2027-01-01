@@ -35,6 +35,7 @@ public:
 
     using QWidget::show;
     void show(const QVector<Item> &selection);
+    void showSummary(qsizetype items, quint64 bytes); // of more than one
     // Also lets go of the file at once, which an operation on it needs on Windows.
     void clear();
 
@@ -66,7 +67,7 @@ protected:
 private:
     void load();
     void present(const Item &, PreviewContent);
-    void presentSummary();
+    void presentSummary(qsizetype items, quint64 bytes);
     void showMessage(const QString &);
     void release(); // the content: image, document, player
     void updateDetails();

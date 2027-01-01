@@ -5,7 +5,7 @@
 #include <QElapsedTimer>
 #include <QScrollArea>
 
-class OpButton;
+class QPushButton;
 class QTimer;
 class QVBoxLayout;
 
@@ -31,14 +31,14 @@ protected:
     void resizeEvent(QResizeEvent *) override { placeButtons(); }
 
 private:
-    OpButton *button(const QString &text, void (JobRow::*signal)());
+    QPushButton *button(const QString &text, void (JobRow::*signal)());
     void placeButtons();
     void measure(const qtx::OpProgress &);
 
     QString title_, detail_;
     double fraction_ = -1; // below 0: not known yet, so no bar
     bool failed_ = false;
-    std::vector<OpButton *> buttons_;
+    std::vector<QPushButton *> buttons_;
     QElapsedTimer clock_;
     qint64 lastMs_ = 0;
     quint64 lastBytes_ = 0;
