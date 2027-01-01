@@ -72,6 +72,8 @@ public:
         wantPlay_ = false;
         failed_ = false;
         player_.setVideoOutput(video ? surface_.data() : nullptr);
+        if (!video) // Qt 6.4 does not load a file when there is no output at all for it
+            needSound();
         player_.setSource(QUrl::fromLocalFile(path));
     }
     void close() override
@@ -86,11 +88,7 @@ public:
     void play() override
     {
         wantPlay_ = true;
-        if (!audio_) { // finding the sound devices takes a while, so not for a mere look
-            audio_ = new QAudioOutput(this);
-            audio_->setVolume(float(volume_));
-            player_.setAudioOutput(audio_);
-        }
+        needSound();
         player_.play();
     }
     void pause() override
@@ -114,6 +112,14 @@ public:
     }
 
 private:
+    void needSound() // finding the sound devices takes a while, so not for a mere look at a video
+    {
+        if (audio_)
+            return;
+        audio_ = new QAudioOutput(this);
+        audio_->setVolume(float(volume_));
+        player_.setAudioOutput(audio_);
+    }
     void fail()
     {
         if (!std::exchange(failed_, true) && onFailed)

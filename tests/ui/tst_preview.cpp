@@ -6,10 +6,13 @@
 
 #include <QAbstractButton>
 #include <QBuffer>
+#include <QDir>
 #include <QLabel>
+#include <QLibraryInfo>
 #include <QPainter>
 #include <QPdfWriter>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QSignalSpy>
 #include <QSlider>
 #include <QStackedWidget>
@@ -445,6 +448,33 @@ private Q_SLOTS:
         QVERIFY(button(QStringLiteral("Play"))); // it never starts by itself
         QVERIFY(preview(write(QStringLiteral("bad.mp3"), "this is not music")));
         QTRY_COMPARE(pane_->message(), QStringLiteral("This file couldn't be previewed."));
+    }
+
+    // Each of Qt's media backends has its own idea of what a player needs before it loads a
+    // file, and a process can only use one of them.
+    void audioWithEveryBackend_data()
+    {
+        QTest::addColumn<QString>("backend");
+        const QDir plugins(QLibraryInfo::path(QLibraryInfo::PluginsPath) + QStringLiteral("/multimedia"));
+        for (const char *name : {"ffmpeg", "gstreamer", "windows", "darwin"}) {
+            const QString backend = QString::fromLatin1(name);
+            if (!plugins.entryList({QLatin1Char('*') + backend + QStringLiteral("mediaplugin*")}, QDir::Files).isEmpty())
+                QTest::newRow(name) << backend;
+        }
+    }
+    void audioWithEveryBackend()
+    {
+        if (QTest::currentDataTag() == nullptr)
+            QSKIP("no media backend is installed");
+        QFETCH(QString, backend);
+        QProcess again;
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QStringLiteral("QT_MEDIA_BACKEND"), backend);
+        again.setProcessEnvironment(environment);
+        again.setProcessChannelMode(QProcess::MergedChannels);
+        again.start(QCoreApplication::applicationFilePath(), {QStringLiteral("audio")});
+        QVERIFY(again.waitForFinished(60'000));
+        QVERIFY2(again.exitStatus() == QProcess::NormalExit && again.exitCode() == 0, again.readAll().constData());
     }
 
     // QTX_SHOTS=/folder saves what each kind looks like. QTX_VIDEO names a video to use.
