@@ -134,3 +134,11 @@ Version 2 was developed and tested on Linux. These parts are written for Windows
 - copy, paste and drag and drop with Windows Explorer
 - network shares, high contrast, screen readers and mixed display scaling
 - every number in the speed table
+
+---
+
+<div align="center">
+
+Made with Qt by [@passman300](https://github.com/passman300)
+
+</div>
