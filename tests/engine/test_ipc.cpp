@@ -294,13 +294,13 @@ TEST(ipc, cancel_and_lost_helper)
     HelperOptions small;
     small.scan.chunkBytes = 1 << 16;
     f.image->onRead = [&](uint64_t, std::span<std::byte>) {
-        test::waitFor([&] { return f.image->reads < 200 || release; }, 10s);
+        test::waitFor([&] { return f.image->reads < 50 || release; }, 10s);
         return Status{};
     };
     FakeLauncher launcher(test::serve(f.image, small));
     const CancelToken token;
     std::thread canceller([&] {
-        test::waitFor([&] { return f.image->reads >= 200; });
+        test::waitFor([&] { return f.image->reads >= 50; });
         token.cancel();
     });
     const MftScanResult r = f.scan(launcher, token);
