@@ -365,6 +365,8 @@ private:
         if (w.stillBusy)
             out.note += std::string(out.note.empty() ? "" : "; ") + "went on computing without a visible change";
         out.values["settled"] = w.settled;
+        if (const auto at = mostlyDone(w.frames))
+            out.values["mostly"] = *at;
         // How much of the window the last change touched. Not a result, but it tells whether
         // the app was finished long before in all but a detail.
         for (const Frame &f : w.frames) {
@@ -893,7 +895,7 @@ int compareAll(const std::vector<std::string> &args)
         }
         if (median(late) > 200 && median(part) < 5) {
             char line[300];
-            std::snprintf(line, sizeof line, "%s drew its files and %.0f ms later changed another %.1f %% of its window. Its times until finished come from that small change.",
+            std::snprintf(line, sizeof line, "%s drew its files and %.0f ms later changed another %.1f %% of its window. Its times until finished come from that small change; see the 98 %% instead.",
                           a.name.c_str(), median(late), median(part));
             d.push_back(line);
         }

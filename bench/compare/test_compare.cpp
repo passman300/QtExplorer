@@ -148,6 +148,13 @@ void content()
     CHECK(!firstContent(frames({{50, empty}, {100, picture(15)}}), empty)); // no files came
     CHECK(!firstContent(frames({{50, picture(300, 255, 640)}}), empty));    // another window size
     CHECK(!firstContent({}, empty));
+
+    // 800 cells, so 16 may differ: a counter that goes on does not count, a list that is
+    // painted again does.
+    CHECK(mostlyDone(frames({{50, empty}, {100, picture(300)}, {900, picture(305)}, {5000, picture(310)}})) == 100.0);
+    CHECK(mostlyDone(frames({{100, picture(300)}, {200, empty}, {700, picture(300)}})) == 700.0);
+    CHECK(mostlyDone(frames({{50, picture(300, 255, 640)}, {400, picture(300)}})) == 400.0);
+    CHECK(!mostlyDone({}));
 }
 
 Report sample()

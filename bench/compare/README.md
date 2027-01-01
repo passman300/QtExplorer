@@ -4,7 +4,7 @@
 
 ## Run it
 
-1. Install the apps that you want to compare (see below) and close them, also beside the clock. Start each once by hand first, so that welcome pages are out of the way.
+1. Install the apps that you want to compare (see below) and close them, also beside the clock. Start each once by hand first, so that welcome pages are out of the way, and leave it open until it has finished indexing. Some apps, QtExplorer among them, index the drive at the first start, and that would take time from every later test.
 2. Plug the laptop in and close other programs.
 3. Double-click `run-compare.cmd`, press Enter, and keep your hands off the mouse and the keyboard.
 4. The report opens by itself. It is also in `results\`, as `report.html`, `results.csv` and `results.json`.
@@ -46,7 +46,8 @@ Less is better everywhere.
 |---|---|
 | Window | from starting the program until its window is on the screen |
 | Files visible | until the window shows at least a fifth of what the finished window has more than the same app with an empty folder |
-| Finished | the last visible change, once nothing changed for 1.5 s and the app is not computing |
+| 98 % finished | from when on 98 % of the window stayed as it is at the end |
+| Finished | the last visible change, once nothing changed for 1.5 s and the app is not computing. An app that computes for 8 s without showing anything new also counts as finished, with a note |
 | Already open | the program is started again with another folder while it runs |
 | Memory | private working set of every process the app started, 5 s after it finished |
 | Processor time | of those processes, until the app counted as finished |
@@ -68,7 +69,7 @@ Before each comparison the tool measures a window of its own that paints at time
 - **Arke, Rusty Files and Glint can stay in the background** after closing and then open faster. Here they are ended after each run, so the starts are real program starts. "Already open" shows the other side.
 - **Restored tabs count.** An app that opens its last tabs again does more work. Set this alike in all of them.
 - **Window sizes are made alike**, as far as an app remembers a size, and set back at the end. The first run still has the old size. The report lists the sizes.
-- **"Finished" can hang on a detail**, such as a scroll bar that fades out a second later. If so, the report says how small the last change was. Look at "files visible" too.
+- **"Finished" can hang on a detail**, such as a scroll bar that fades out a second later, or the counter of an app that is indexing the drive. Then the report says how small the last change was. Look at "98 % finished" too.
 - **Settings differ**: details or icons, previews, sizes of folders, hidden files. The pictures in the report show what was on the screen.
 - **Folders are new and in Windows' cache.** Old folders on a full disk take longer in every app. An app that indexes the drive may not have these folders in its index yet.
 - **Defender** reads new files and programs that it does not know. It can slow down a new or unsigned program more than a known one.

@@ -55,4 +55,8 @@ private:
 // sizes differ or the two hardly differ.
 std::optional<double> firstContent(const std::vector<Frame> &frames, const Cells &emptyFolder);
 
+// From when on at least 98 % of the cells stayed as they are at the end. Not held up by a
+// counter in a corner, as the last change is. Empty without frames.
+std::optional<double> mostlyDone(const std::vector<Frame> &frames);
+
 } // namespace compare

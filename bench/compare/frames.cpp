@@ -96,4 +96,21 @@ std::optional<double> firstContent(const std::vector<Frame> &frames, const Cells
     return {};
 }
 
+std::optional<double> mostlyDone(const std::vector<Frame> &frames)
+{
+    std::optional<double> at;
+    for (size_t n = frames.size(); n-- > 0;) {
+        const Cells &c = frames[n].cells, &last = frames.back().cells;
+        if (!c.sameSize(last))
+            break;
+        size_t other = 0;
+        for (size_t i = 0; i < c.cell.size(); ++i)
+            other += c.cell[i] != last.cell[i];
+        if (other * 50 > c.cell.size())
+            break;
+        at = frames[n].ms;
+    }
+    return at;
+}
+
 } // namespace compare
