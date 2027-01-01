@@ -14,6 +14,8 @@ struct Options {
     unsigned runs = 10;
 };
 
+uint64_t pageFaults(); // of this process so far; 0 where it is not counted
+
 bool listCase(const Options &, Report &);
 bool sortCase(const Options &, Report &);
 bool scanCase(const Options &, Report &);

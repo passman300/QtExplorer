@@ -140,6 +140,7 @@ bool floorCase(const Options &o, Report &report)
     repeat("engine: listDirectory", [&] { listDirectory(flat, {}, [&](ListEvent e) { listing = e.listing; }); });
     for (const bool partly : {false, true}) {
         unsigned events = 0;
+        const uint64_t faults = pageFaults();
         const double ms = repeat(partly ? "engine: list, every step sorted" : "engine: list, sorted once", [&] {
             events = 0;
             listDirectory(flat, {}, [&](ListEvent e) {
@@ -148,7 +149,7 @@ bool floorCase(const Options &o, Report &report)
                     buildView(e.listing, {.showHidden = true}, {}, {});
             });
         });
-        std::printf("%u events\n", events);
+        std::printf("%u snapshots, %llu page faults\n", events, (unsigned long long)((pageFaults() - faults) / (o.runs + 1)));
         if (partly)
             report.add("list and sort / system calls", {ms / listFloor}, 5, Judge::Median, "x");
     }
