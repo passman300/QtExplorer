@@ -4,6 +4,7 @@
 #include "core/utf.h"
 #include "ops/fileops.h"
 #include "ops/ops_p.h"
+#include "ops/shellop_win.h" // its portable part
 
 #include <algorithm>
 #include <condition_variable>
@@ -439,6 +440,48 @@ TEST(ops, delete_forever)
     CHECK(!exists(t.dir / "d"));
     CHECK(exists(t.dir / "stay"));
     CHECK(!t.ops.canUndo());
+}
+
+TEST(ops, only_what_the_bin_refuses_is_marked_no_trash)
+{
+    // A shell that stops at the first item whose name begins with "big", as the real one does.
+    for (const int stride : {3, 1, 1000}) {
+        std::vector<ops::ShellItem> items;
+        for (int i = 0; i < 2000; ++i)
+            items.push_back({.from = (i % stride == stride - 1 ? "big" : "ok") + std::to_string(i), .to = {}, .status = {}, .created = {}});
+        items[5].why = Why::NotFound; // failed on its own, before anything ran
+        ops::Work w(CancelToken{}, nullptr);
+        size_t handed = 0;
+        std::vector<std::string> binned;
+        ops::recycleInBatches(w, items, [&](std::vector<ops::ShellItem> &batch) {
+            handed += batch.size();
+            for (size_t i = 0; i < batch.size(); ++i) {
+                if (batch[i].why != Why::Cancelled)
+                    continue;
+                if (batch[i].from.starts_with("big"))
+                    return i;
+                batch[i].done = true;
+                batch[i].why = Why::None;
+                binned.push_back(batch[i].from);
+            }
+            return ops::kNoneRefused;
+        });
+        for (size_t i = 0; i < items.size(); ++i) {
+            const bool big = items[i].from.starts_with("big");
+            CHECK_EQ(items[i].why, i == 5 ? Why::NotFound : big ? Why::NoTrash : Why::None);
+            CHECK_EQ(items[i].done, !big && i != 5);
+        }
+        CHECK(std::adjacent_find(binned.begin(), binned.end()) == binned.end());
+        CHECK(handed < 4 * items.size()); // not once more for every refusal
+    }
+    // A cancel leaves the rest alone.
+    CancelToken token;
+    ops::Work w(token, nullptr);
+    std::vector<ops::ShellItem> items(4);
+    ops::recycleInBatches(w, items, [&](std::vector<ops::ShellItem> &) { token.cancel(); return size_t(0); });
+    CHECK_EQ(items[0].why, Why::NoTrash);
+    CHECK_EQ(items[1].why, Why::Cancelled);
+    CHECK_EQ(items[3].why, Why::Cancelled);
 }
 
 TEST(ops, undo_stack_holds_fifty_steps)
@@ -1096,6 +1139,30 @@ TEST(ops, real_recycle)
         if (item.from.ends_with("folder"))
             purge(item.to);
     }
+}
+
+// The one that is refused says so, and the others are in the bin. Which paths the bin takes
+// is up to the system; whatever it does, nothing may be gone.
+TEST(ops, real_recycle_with_one_that_the_bin_refuses)
+{
+    if (!onRealWindows())
+        return;
+    Rig t;
+    std::string deep = "deep";
+    for (int i = 0; i < 6; ++i)
+        deep += "/" + std::string(50, char('a' + i));
+    const std::string distant = joinPath(t.dir.dir(deep), "far.txt");
+    writeFile(distant, "far");
+    writeFile(t.dir / "one", "1");
+    writeFile(t.dir / "two", "2");
+    const OpResult r = t.run(request(OpKind::Recycle, {t.dir / "one", distant, t.dir / "two"}));
+    REQUIRE(r.items.size() == 3);
+    std::printf("  a path of %zu characters: why %d\n", distant.size(), int(r.items[1].why));
+    CHECK_EQ(r.items[0].why, Why::None);
+    CHECK_EQ(r.items[2].why, Why::None);
+    CHECK_EQ(readFile(r.items[0].to), "1");
+    CHECK_EQ(readFile(r.items[2].to), "2");
+    CHECK_EQ(readFile(r.items[1].why == Why::None ? r.items[1].to : distant), "far");
 }
 
 TEST(ops, real_progress_and_folder_case)
