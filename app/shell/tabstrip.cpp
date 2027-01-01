@@ -181,6 +181,7 @@ void TabStrip::setTitle(int index, const QString &title, const QString &tip)
     tab->update();
 }
 
+QWidget *TabStrip::currentTab() const { return current_ >= 0 ? tabs_[current_] : nullptr; }
 QString TabStrip::title(int index) const { return tabs_[index]->text(); }
 
 void TabStrip::dragged(Tab *tab, int x)

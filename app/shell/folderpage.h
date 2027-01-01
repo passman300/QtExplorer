@@ -20,6 +20,7 @@ public:
     bool showsState() const;
     const StatePanel &state() const { return *state_; }
     QWidget *focusTarget() const;
+    QString path() const { return isPending() ? later_ : controller_->path(); }
     QString title() const;
 
     void openLater(const QString &path) { later_ = path; } // on the first activate()

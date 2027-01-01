@@ -78,8 +78,7 @@ QWidget *FolderPage::focusTarget() const { return view_; }
 
 QString FolderPage::title() const
 {
-    const QString path = isPending() ? later_ : controller_->path();
-    return fileNameOf(path);
+    return fileNameOf(path());
 }
 
 void FolderPage::activate()

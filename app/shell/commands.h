@@ -2,6 +2,7 @@
 
 #include "theme/icons.h"
 
+#include <QAnyStringView>
 #include <QHash>
 #include <QKeySequence>
 #include <QObject>
@@ -27,15 +28,15 @@ struct Command {
 // Ids that the menus and the command row have places for, whoever registers them.
 // The shell registers those marked with *.
 namespace cmd {
-inline constexpr char16_t
-    Open[] = u"open" /* * */, OpenTab[] = u"openTab" /* * */, OpenWith[] = u"openWith" /* * Windows */,
-    Cut[] = u"cut", Copy[] = u"copy", Paste[] = u"paste", PasteInto[] = u"pasteInto", CopyPath[] = u"copyPath" /* * */,
-    Rename[] = u"rename", Delete[] = u"delete", DeleteForever[] = u"deleteForever", NewFolder[] = u"newFolder",
-    Undo[] = u"undo", Redo[] = u"redo",
-    Pin[] = u"pin" /* * */, Unpin[] = u"unpin" /* * */, ShowInMap[] = u"showInMap",
-    Terminal[] = u"terminal" /* * */, Properties[] = u"properties" /* * Windows */,
-    Map[] = u"map" /* * by setMapWidget */, Preview[] = u"preview" /* * by setPreviewWidget */,
-    EnlargePreview[] = u"enlargePreview", Search[] = u"search", Palette[] = u"palette";
+inline constexpr QLatin1StringView
+    Open{"open"} /* * */, OpenTab{"openTab"} /* * */, OpenWith{"openWith"} /* * Windows */,
+    Cut{"cut"}, Copy{"copy"}, Paste{"paste"}, PasteInto{"pasteInto"}, CopyPath{"copyPath"} /* * */,
+    Rename{"rename"}, Delete{"delete"}, DeleteForever{"deleteForever"}, NewFolder{"newFolder"},
+    Undo{"undo"}, Redo{"redo"},
+    Pin{"pin"} /* * */, Unpin{"unpin"} /* * */, ShowInMap{"showInMap"},
+    Terminal{"terminal"} /* * */, Properties{"properties"} /* * Windows */,
+    Map{"map"} /* * by setMapWidget */, Preview{"preview"} /* * by setPreviewWidget */,
+    EnlargePreview{"enlargePreview"}, Search{"search"}, Palette{"palette"};
 }
 
 class CommandRegistry : public QObject {
@@ -45,11 +46,11 @@ public:
 
     void add(Command); // replaces a command with the same id
     const QVector<Command> &all() const { return commands_; } // in registration order
-    const Command *find(QStringView id) const; // null = not there; do not keep the pointer
+    const Command *find(QAnyStringView id) const; // null = not there; do not keep the pointer
 
     static bool isEnabled(const Command &c) { return !c.enabled || c.enabled(); }
     static bool isVisible(const Command &c) { return !c.visible || c.visible(); }
-    bool run(QStringView id) const; // false if it is missing or disabled
+    bool run(QAnyStringView id) const; // false if it is missing or disabled
 
     // Call when something changed that `enabled` or `checked` looks at. Cheap, coalesced.
     void refresh();

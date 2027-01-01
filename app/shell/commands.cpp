@@ -14,13 +14,13 @@ void CommandRegistry::add(Command command)
     announce(true);
 }
 
-const Command *CommandRegistry::find(QStringView id) const
+const Command *CommandRegistry::find(QAnyStringView id) const
 {
     const auto it = byId_.constFind(id.toString());
     return it == byId_.constEnd() ? nullptr : &commands_[*it];
 }
 
-bool CommandRegistry::run(QStringView id) const
+bool CommandRegistry::run(QAnyStringView id) const
 {
     const Command *command = find(id);
     if (!command || !isEnabled(*command))

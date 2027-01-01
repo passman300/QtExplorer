@@ -18,6 +18,7 @@ public:
     void setCurrent(int index);
     void setTitle(int index, const QString &title, const QString &tip);
     QString title(int index) const;
+    QWidget *currentTab() const;
     QSize sizeHint() const override;
 
 Q_SIGNALS:
