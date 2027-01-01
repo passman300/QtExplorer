@@ -19,3 +19,4 @@ if(QTX_BUILD_TESTS AND NOT QTX_SANITIZE AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug
         set_tests_properties(bench.${case} PROPERTIES LABELS bench RUN_SERIAL TRUE TIMEOUT 600)
     endforeach()
 endif()
+add_subdirectory(compare)

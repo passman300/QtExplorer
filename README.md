@@ -55,6 +55,8 @@ build/bench/qtx_bench list D:\Photos
 build/bench/qtx_bench mft C:\        (Windows only; asks for permission)
 ```
 
+To compare it with File Explorer, Arke, Rusty Files and Glint on your own computer, double-click `compare\run-compare.cmd` in the Windows package. [How that works and what it cannot tell](bench/compare/README.md).
+
 ## How it works
 
 ```
