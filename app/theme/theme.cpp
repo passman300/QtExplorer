@@ -68,6 +68,19 @@ QColor systemColor(Tok t, const QPalette &p)
     }
 }
 
+// The design's sizes belong to the usual system font. A user who set a larger one gets all
+// text larger by the same factor; rows follow through rowHeight().
+double textScale(const QFont &system)
+{
+    const double size = system.pointSizeF() > 0 ? system.pointSizeF() : system.pixelSize() * 72 / 96.0;
+#ifdef Q_OS_WIN
+    const double scale = size / 9;
+#else // desktops start with 9 to 11 pt
+    const double scale = size < 9 ? size / 9 : size > 11 ? size / 11 : 1;
+#endif
+    return qBound(0.8, scale, 3.0);
+}
+
 } // namespace
 
 Theme &Theme::instance()
@@ -120,9 +133,10 @@ void Theme::refresh()
 #ifdef Q_OS_WIN
     base.setFamily(QStringLiteral("Segoe UI"));
 #endif
-    const auto make = [&base](int px, QFont::Weight weight) {
+    const double scale = textScale(base);
+    const auto make = [&base, scale](int px, QFont::Weight weight) {
         QFont f = base;
-        f.setPixelSize(px);
+        f.setPixelSize(qRound(px * scale));
         f.setWeight(weight);
         return f;
     };

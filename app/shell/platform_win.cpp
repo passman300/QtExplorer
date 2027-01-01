@@ -36,6 +36,18 @@ bool execute(const wchar_t *verb, const std::wstring &file, const wchar_t *argum
 
 } // namespace
 
+bool isMountPoint(const std::string &path)
+{
+    WIN32_FIND_DATAW data;
+    const HANDLE find = FindFirstFileW(wide(path).c_str(), &data); // tells the kind of link without following it
+    if (find == INVALID_HANDLE_VALUE)
+        return false;
+    FindClose(find);
+    wchar_t volume[64];
+    return data.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT // a junction is one, too
+        && GetVolumeNameForVolumeMountPointW((wide(path) + L'\\').c_str(), volume, 64);
+}
+
 std::vector<Drive> drives()
 {
     std::vector<Drive> out;
@@ -89,11 +101,22 @@ qtx::Status openFile(const std::string &path)
 
 bool canOpenTerminal() { return true; }
 
+// Full paths only: for a bare name Windows also looks in the folder that is shown, and would
+// run a wt.exe that somebody put there.
 bool openTerminal(const std::string &folder)
 {
     const std::wstring where = wide(folder);
-    return execute(nullptr, L"wt.exe", L"-d .", where, SEE_MASK_NOASYNC)
-        || execute(nullptr, L"powershell.exe", nullptr, where, SEE_MASK_NOASYNC);
+    wchar_t *local = nullptr;
+    std::wstring terminal;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local)))
+        terminal = std::wstring(local) + L"\\Microsoft\\WindowsApps\\wt.exe";
+    CoTaskMemFree(local);
+    if (!terminal.empty() && execute(nullptr, terminal, L"-d .", where, SEE_MASK_NOASYNC))
+        return true;
+    wchar_t system[MAX_PATH] = {};
+    const UINT size = GetSystemDirectoryW(system, MAX_PATH);
+    return size > 0 && size < MAX_PATH
+        && execute(nullptr, std::wstring(system) + L"\\WindowsPowerShell\\v1.0\\powershell.exe", nullptr, where, SEE_MASK_NOASYNC);
 }
 
 void openWith(const std::string &path)

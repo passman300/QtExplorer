@@ -39,6 +39,7 @@ private:
     void dragged(Tab *, int x);
 
     QVector<Tab *> tabs_;
+    QWidget *rail_; // holds the tabs and cuts them off before the + button
     FlatButton *plus_;
     int current_ = -1, scroll_ = 0;
 };

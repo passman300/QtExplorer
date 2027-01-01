@@ -38,6 +38,16 @@ struct DecliningLauncher : qtx::HelperLauncher {
 
 } // namespace
 
+struct PaintCounter : QObject {
+    explicit PaintCounter(QWidget *w) { w->installEventFilter(this); }
+    bool eventFilter(QObject *, QEvent *e) override
+    {
+        count += e->type() == QEvent::Paint;
+        return false;
+    }
+    int count = 0;
+};
+
 class TestWorkspace : public QObject {
     Q_OBJECT
 
@@ -219,6 +229,22 @@ private Q_SLOTS:
         QVERIFY(settled());
     }
 
+    void dropOnTheSidebar()
+    {
+        window().context().refreshDrives();
+        Sidebar &bar = window().sidebar();
+        QTRY_VERIFY(bar.rowOf(shell_->root) >= 0);
+        std::unique_ptr<QMimeData> mime(all().ops().mimeFor({at(u"docs/report.txt"_s)}));
+        const QPoint to = bar.viewRect(bar.rowOf(shell_->root)).center();
+        QDragEnterEvent enter(to, Qt::CopyAction | Qt::MoveAction, mime.get(), Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(bar.viewport(), &enter);
+        QDropEvent drop(QPointF(to), Qt::CopyAction | Qt::MoveAction, mime.get(), Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(bar.viewport(), &drop);
+        QCOMPARE(drop.dropAction(), Qt::TargetMoveAction); // the source must not delete the file
+        QTRY_VERIFY(has(u"report.txt"_s) && !has(u"docs/report.txt"_s));
+        QVERIFY(settled());
+    }
+
     void previewFollowsTheSelection()
     {
         window().commands().run(cmd::Preview);
@@ -354,11 +380,81 @@ private Q_SLOTS:
         QCOMPARE(overlay().list().rows()[1].detail, u"Ctrl+Shift+1"_s);
         press(Qt::Key_Return);
         QCOMPARE(window().view().mode(), FileView::Mode::GridLarge);
+        press(Qt::Key_K, Qt::ControlModifier);
+        QTest::keyClicks(&overlay().field(), u"t"_s); // folders and commands begin with it
+        QTRY_VERIFY(rows().contains(u"Folders"_s) && rows().contains(u"target"_s));
+        QCOMPARE(rows().first(), u"Commands"_s);
+        press(Qt::Key_Escape);
         overlay().open(Overlay::Mode::Palette);
         overlay().field().setText(u"zzz"_s);
         QCOMPARE(overlay().message(), u"No folder or command matches \"zzz\"."_s);
         QTest::mouseClick(&overlay(), Qt::LeftButton, {}, QPoint(5, 5));
         QVERIFY(!overlay().isOpen());
+    }
+
+    void highlightFollowsTyping()
+    {
+        press(Qt::Key_F, Qt::ControlModifier);
+        overlay().field().setText(u"repo"_s);
+        QTRY_COMPARE(rows(), (QStringList{u"report.txt"_s, u"report 2023.txt"_s}));
+        QTest::qWait(50);
+        PaintCounter paints(overlay().list().viewport());
+        QTest::keyClick(&overlay().field(), Qt::Key_R); // the same two files match
+        QTRY_VERIFY(overlay().footer().startsWith(u"2 results"));
+        QTest::qWait(50);
+        QVERIFY(paints.count > 0);
+    }
+
+    void pasteSelectsEverything()
+    {
+        all().ops().copy({at(u"notes.txt"_s), at(u"big.bin"_s), at(u"docs"_s)});
+        QVERIFY(shell_->open(at(u"target"_s)));
+        window().page().focusTarget()->setFocus();
+        press(Qt::Key_V, Qt::ControlModifier);
+        QTRY_COMPARE(window().selectionCount(), 3);
+        QVERIFY(settled());
+        QTest::qWait(200);
+        QCOMPARE(window().selectionCount(), 3);
+        // A rename does not select the old name along with the new one.
+        select(u"notes.txt"_s);
+        window().view().beginRename(window().view().current());
+        auto *edit = window().view().viewport()->findChildren<QLineEdit *>().last();
+        edit->setText(u"other.txt"_s);
+        QTest::keyClick(edit, Qt::Key_Return);
+        QTRY_COMPARE(window().selectedPaths(), QStringList(at(u"target/other.txt"_s)));
+    }
+
+    void clipboardIsReadOnlyWhenItChanges()
+    {
+        struct Counting : QMimeData {
+            mutable int reads = 0;
+            QVariant retrieveData(const QString &type, QMetaType as) const override
+            {
+                ++reads;
+                return QMimeData::retrieveData(type, as);
+            }
+        };
+        auto *mime = new Counting;
+        mime->setUrls({QUrl::fromLocalFile(at(u"notes.txt"_s))});
+        QGuiApplication::clipboard()->setMimeData(mime);
+        QTRY_VERIFY(CommandRegistry::isEnabled(*window().commands().find(cmd::Paste)));
+        QTest::qWait(20);
+        const int reads = mime->reads;
+        for (int i = 0; i < 20; ++i)
+            Q_EMIT all().ops().stateChanged();
+        QTest::qWait(20);
+        QCOMPARE(mime->reads, reads);
+    }
+
+    void filteredCount()
+    {
+        QTRY_COMPARE(window().status().summary(), u"4 items"_s);
+#ifndef Q_OS_WIN // there, a dot hides nothing
+        writeFile(at(u".hidden"_s), 1);
+        window().commands().run(u"refresh");
+#endif
+        QTest::keyClicks(&window().filterField(), u"t"_s);
+        QTRY_COMPARE(window().status().summary(), u"2 of 4 items"_s);
     }
 
     void fasterIndexIsDeclined()
@@ -387,6 +483,23 @@ private Q_SLOTS:
                          .pixelColor(window().view().viewRect(0).width() / 2, 50), QColor(10, 200, 30));
     }
 
+    void undoWaitsForTheRunningOperation()
+    {
+        QDir(shell_->root).mkdir(u"many"_s);
+        for (int i = 0; i < 1000; ++i)
+            writeFile(at(u"many/%1"_s.arg(i)), 1);
+        all().ops().newFolder(shell_->root);
+        QTRY_VERIFY(has(u"New folder"_s));
+        QVERIFY(settled());
+        const auto undo = [&] { return CommandRegistry::isEnabled(*window().commands().find(cmd::Undo)); };
+        QVERIFY(undo());
+        all().ops().copy({at(u"many"_s)});
+        all().ops().paste(at(u"target"_s));
+        QVERIFY(all().ops().busy() && !undo());
+        QVERIFY(QTest::qWaitFor([&] { return !all().ops().busy(); }, 20000));
+        QVERIFY(undo());
+    }
+
     void closingAsksWhileBusy()
     {
         // Many files, so that the copy is still running when the window is closed.
@@ -398,10 +511,23 @@ private Q_SLOTS:
         QVERIFY(all().ops().busy());
         window().close();
         QVERIFY(shell_->window && window().isVisible());
-        auto *question = window().findChild<OpDialog *>();
+        QPointer<OpDialog> question = window().findChild<OpDialog *>();
         QVERIFY(question);
         question->findChild<QPushButton *>(u"reject"_s)->click();
+        QVERIFY(all().ops().busy());
+        window().close(); // asked again, but not answered before the copy is done
+        window().close();
+        question = nullptr;
+        for (auto *d : window().findChildren<OpDialog *>()) {
+            if (d->isVisible()) {
+                QVERIFY(!question);
+                question = d;
+            }
+        }
+        QVERIFY(question);
         QVERIFY(QTest::qWaitFor([&] { return !all().ops().busy(); }, 20000));
+        QTRY_VERIFY(!question || !question->isVisible());
+        QVERIFY(shell_->window && window().isVisible());
         QVERIFY(has(u"target/many/2999"_s));
     }
 };

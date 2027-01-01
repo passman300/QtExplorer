@@ -28,6 +28,7 @@ public:
     bool isPending() const { return !later_.isEmpty(); }
     // Selects the item when it appears, now or after a change that is being read.
     void reveal(const QString &name, bool rename);
+    void reveal(const QStringList &names); // all of them, the first is current
     void setMeasuring(bool);
 
 Q_SIGNALS:
@@ -52,8 +53,9 @@ private:
     StatePanel *state_;
     QLabel *strip_;
     QStackedLayout *stack_;
-    QString later_, revealName_;
-    bool revealRename_ = false;
+    QString later_;
+    QStringList reveal_; // what is still to be selected, the current one first
+    bool revealRename_ = false, revealed_ = false, selecting_ = false;
     QElapsedTimer openClock_, revealClock_;
     bool opening_ = false, complete_ = false;
 };

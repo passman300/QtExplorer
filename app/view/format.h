@@ -25,7 +25,7 @@ QString formatLength(qint64 ms);              // 3:07, 1:02:33
 QString formatCount(quint64 n);               // 1,310
 // The file that a file: URL names, spelled as the rest of the program does.
 QString localPathOf(const QUrl &);
-QString typeText(QStringView extension, quint16 attrs);
+QString typeText(QStringView extension, quint16 attrs, bool mount = false); // mount: another drive appears here
 QString plural(quint64 n, const char *one, const char *many); // "1 item", "1,310 items"
 
 // Elides in the middle and keeps the extension readable.

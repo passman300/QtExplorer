@@ -21,6 +21,7 @@ using namespace Qt::StringLiterals;
 
 namespace {
 constexpr int kIndent = 16, kLeft = 6, kChevron = 16;
+constexpr int kLeastName = 120; // with arrow and icon
 constexpr const char16_t *kHeadings[] = {u"Pinned", u"Drives", u"Network"};
 }
 
@@ -38,6 +39,10 @@ Sidebar::Sidebar(AppContext &ctx, QWidget *parent) : VirtualView(parent), ctx_(c
     layout();
     connect(&Theme::instance(), &Theme::changed, this, layout);
     connect(&ctx, &AppContext::drivesChanged, this, &Sidebar::flatten);
+    connect(this, &VirtualView::selectionChanged, this, [this] {
+        if (current() >= 0)
+            kept_ = {pathAt(current()), rows_[size_t(current())].kind};
+    });
     connect(this, &VirtualView::activated, this, &Sidebar::open);
     connect(this, &VirtualView::middleClicked, this, [this](int row) { open(row, Qt::ControlModifier); });
     connect(this, &VirtualView::contextMenuRequested, this, [this](QPoint at, int row) {
@@ -49,8 +54,7 @@ Sidebar::Sidebar(AppContext &ctx, QWidget *parent) : VirtualView(parent), ctx_(c
 
 void Sidebar::flatten()
 {
-    const QString keep = current() >= 0 ? pathAt(current()) : QString();
-    const Kind keepKind = keep.isEmpty() ? Kind::Heading : rows_[size_t(current())].kind;
+    const auto [keep, keepKind] = kept_; // the folders behind rows_ may be other ones by now
     const int scroll = verticalScrollBar()->value();
     rows_.clear();
     rows_.push_back({Kind::Heading, 0, 0});
@@ -75,13 +79,18 @@ void Sidebar::flatten()
     setCount(int(rows_.size()));
     verticalScrollBar()->setValue(scroll);
     // The home folder can be a place and a folder in the tree: stay on the one that was current.
-    int row = keep.isEmpty() ? -1 : rowOf(keep);
-    for (int i = row; i >= 0 && i < int(rows_.size()); ++i) {
-        if (rows_[size_t(i)].kind == keepKind && pathAt(i) == keep) {
-            row = i;
-            break;
+    const auto find = [this](const QString &path, auto fits) {
+        const int first = path.isEmpty() ? -1 : rowOf(path);
+        for (int i = first; i >= 0 && i < int(rows_.size()); ++i) {
+            if (fits(rows_[size_t(i)].kind) && pathAt(i) == path)
+                return i;
         }
-    }
+        return first;
+    };
+    int row = find(keep, [&](Kind k) { return k == keepKind; });
+    // It was deleted, or its parent was closed: stay on the nearest folder above it.
+    for (QString up = parentOf(keep); row < 0 && keepKind == Kind::Child && !up.isEmpty(); up = parentOf(up))
+        row = find(up, [](Kind k) { return k == Kind::Drive || k == Kind::Child; });
     if (row >= 0) {
         IndexRanges one;
         one.add(row, row + 1);
@@ -320,7 +329,8 @@ void Sidebar::open(int row, Qt::KeyboardModifiers modifiers)
 
 QRect Sidebar::chevronRect(const QRect &cell, int row) const
 {
-    return {cell.x() + kLeft + (rows_[size_t(row)].depth) * kIndent, cell.y(), kChevron, cell.height()};
+    // However deep the tree is, some of the name stays in sight.
+    return {cell.x() + kLeft + qMin(rows_[size_t(row)].depth * kIndent, qMax(0, cell.width() - kLeft - kLeastName)), cell.y(), kChevron, cell.height()};
 }
 
 void Sidebar::paintBackground(QPainter &p, const Cell &cell, const ItemState &s)
@@ -379,11 +389,15 @@ void Sidebar::paintItem(QPainter &p, const Cell &cell, const ItemState &)
             : low                                               ? u"Low: %1 free"_s.arg(formatSize(d.free))
                                                                 : u"%1 free"_s.arg(formatSize(d.free));
         p.setFont(theme.font(TextStyle::Small));
-        const int w = p.fontMetrics().horizontalAdvance(note);
+        int w = p.fontMetrics().horizontalAdvance(note);
+        const int name = QFontMetrics(theme.font(TextStyle::Body)).horizontalAdvance(label);
+        if (right - w - 8 - (x + 22) <= name)
+            w = 0; // the name matters more; the line below still shows how full it is
         p.setPen(tok(low ? Tok::Danger : Tok::Text2));
-        p.drawText(QRect(right - w, c.y(), w + 1, c.height()), Qt::AlignVCenter, note);
-        if (w)
+        if (w) {
+            p.drawText(QRect(right - w, c.y(), w + 1, c.height()), Qt::AlignVCenter, note);
             right -= w + 8;
+        }
         if (d.state == platform::Drive::Ready && d.total) {
             const int from = x + 22, full = c.right() - 8 - from;
             p.fillRect(from, c.bottom() - 2, full, 2, tok(Tok::Line));
@@ -475,6 +489,21 @@ void Sidebar::keyPressEvent(QKeyEvent *e)
         setCurrent(up && at > 0 ? at - 1 : at + 1);
 }
 
+// With the keyboard one lands on a row: the last one, or the folder that is open.
+void Sidebar::focusInEvent(QFocusEvent *e)
+{
+    if (current() < 0 && e->reason() != Qt::MouseFocusReason) {
+        int row = currentPath_.isEmpty() ? -1 : rowOf(currentPath_);
+        for (int i = 0; row < 0 && i < count(); ++i) {
+            if (rows_[size_t(i)].kind != Kind::Heading)
+                row = i;
+        }
+        if (row >= 0)
+            setCurrent(row);
+    }
+    VirtualView::focusInEvent(e);
+}
+
 bool Sidebar::viewportEvent(QEvent *e)
 {
     if (e->type() == QEvent::ToolTip) {
@@ -497,10 +526,10 @@ void Sidebar::updateDrag(QDropEvent *e)
     const int row = indexAt(e->position().toPoint());
     const bool pins = row < 0 || rows_[size_t(row)].kind == Kind::Heading;
     Qt::DropAction action = Qt::IgnoreAction;
-    if (pins && e->mimeData()->hasUrls())
+    if (pins && !dragged_.isEmpty())
         action = e->possibleActions() & Qt::LinkAction ? Qt::LinkAction : Qt::CopyAction;
     else if (!pins && hooks_->mimeFor && attrsAt(row) & qtx::kDir)
-        action = FileView::dropAction(*e, pathAt(row), *hooks_);
+        action = FileView::dropAction(*e, dragged_, pathAt(row), *hooks_);
     setDropTarget(action == Qt::IgnoreAction ? -1 : pins ? 0 : row);
     if (action == Qt::IgnoreAction)
         return e->ignore();
@@ -511,8 +540,9 @@ void Sidebar::updateDrag(QDropEvent *e)
 
 void Sidebar::dragEnterEvent(QDragEnterEvent *e)
 {
+    dragged_ = DraggedFiles(*e->mimeData());
     updateDrag(e);
-    if (e->mimeData()->hasUrls())
+    if (!dragged_.isEmpty())
         e->accept();
 }
 
@@ -522,18 +552,26 @@ void Sidebar::dragMoveEvent(QDragMoveEvent *e)
     updateDrag(e);
 }
 
-void Sidebar::dragLeaveEvent(QDragLeaveEvent *) { setDropTarget(-1); }
+void Sidebar::dragLeaveEvent(QDragLeaveEvent *)
+{
+    dragged_ = {};
+    setDropTarget(-1);
+}
 
 void Sidebar::dropEvent(QDropEvent *e)
 {
     updateDrag(e);
+    dragged_ = {};
     const int target = dropTarget();
     setDropTarget(-1);
     QToolTip::hideText();
     if (target < 0 || !e->isAccepted())
         return;
     if (rows_[size_t(target)].kind != Kind::Heading) {
-        Q_EMIT dropRequested(e->mimeData(), e->dropAction(), pathAt(target));
+        const Qt::DropAction action = e->dropAction();
+        if (action == Qt::MoveAction)
+            e->setDropAction(Qt::TargetMoveAction); // the source must not delete what moves later
+        Q_EMIT dropRequested(e->mimeData(), action, pathAt(target));
         return;
     }
     QStringList paths;

@@ -9,6 +9,8 @@
 #include <cstring>
 #include <string_view>
 
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -26,7 +28,7 @@ std::string findProgram(std::string_view name)
     while (!rest.empty()) {
         const size_t colon = rest.find(':');
         const std::string file = qtx::joinPath(rest.substr(0, colon), name);
-        if (access(file.c_str(), X_OK) == 0)
+        if (rest.starts_with('/') && access(file.c_str(), X_OK) == 0)
             return file;
         rest = colon == std::string_view::npos ? std::string_view() : rest.substr(colon + 1);
     }
@@ -86,6 +88,13 @@ std::string terminal()
 }
 
 } // namespace
+
+bool isMountPoint(const std::string &path)
+{
+    struct statx st;
+    return statx(AT_FDCWD, path.c_str(), AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_STATX_DONT_SYNC, STATX_TYPE, &st) == 0
+        && st.stx_attributes & STATX_ATTR_MOUNT_ROOT;
+}
 
 std::vector<Drive> drives()
 {

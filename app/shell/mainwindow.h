@@ -76,6 +76,7 @@ public:
     void setStatusHint(const QString &text);   // such as what is under the pointer in the map
     // Selects an item that exists or is about to; `rename` opens its editor.
     void reveal(const QString &path, bool rename = false);
+    void fitToScreen(); // not larger than the free part of the screen, and inside it
     void renameFailed(const QString &path, const QString &reason);
     void showItemMenu(QPoint global, const QString &path); // for a path that is not in the list
     bool isMapShown() const;
@@ -119,6 +120,9 @@ private:
     void setCurrentPage(int index);
     void closeTab(int index);
     void retitle();
+    void showTitle();
+    int shownWithoutFilter() const;
+    void focusContent();
     void connectPage(FolderPage *);
     FolderPage *pageAt(int index) const;
 
@@ -175,5 +179,6 @@ private:
     std::function<bool()> mayClose_;
     QList<int> sizesBefore_; // the preview was enlarged
     bool enlarged_ = false;
+    mutable std::pair<qtx::ListingPtr, int> visible_; // items that are not hidden, counted once per listing
     bool sidebarOver_ = false, filterOpen_ = false, selectionPending_ = false;
 };

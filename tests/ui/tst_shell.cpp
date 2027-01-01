@@ -220,6 +220,45 @@ private Q_SLOTS:
         QVERIFY(s.settled(s.root));
     }
 
+    void aFolderThatIsMadeAgainIsWatched()
+    {
+        Shell s;
+        QDir(s.root).mkdir(u"again"_s);
+        QVERIFY(s.open(s.at(u"again"_s)));
+        QTRY_VERIFY(s.window->page().controller().isWatching());
+        QSignalSpy read(&s.window->page().controller(), &TabController::finished);
+        QDir(s.root).rmdir(u"again"_s);
+        QDir(s.root).mkdir(u"again"_s);
+        QTRY_VERIFY(read.count() > 0);
+        QTRY_VERIFY(s.window->page().controller().isWatching());
+        QTest::qWait(300); // what the change itself set off is over
+        writeFile(s.at(u"again/one"_s), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(s.window->view().count(), 1, 2000);
+    }
+
+    void aFolderThatIsGoneDoesNotComeBack()
+    {
+        Shell s;
+        QDir(s.root).mkdir(u"gone"_s);
+        writeFile(s.at(u"gone/one"_s), 1);
+        QVERIFY(s.open(s.at(u"gone"_s)));
+        QTRY_VERIFY(s.window->page().controller().isWatching());
+        TabController &c = s.window->page().controller();
+        QTest::qWait(50);
+        QDir(s.at(u"gone"_s)).removeRecursively();
+        c.refresh();
+        QThread::msleep(150); // the failure is waiting to be delivered
+        qtx::ViewSpec spec = c.spec();
+        spec.descending = true;
+        c.setSpec(spec); // sorts the old files on a worker
+        QThread::msleep(100);
+        QTRY_VERIFY(s.window->page().showsState());
+        QTest::qWait(50);
+        QVERIFY(!c.snapshot().view);
+        QVERIFY(s.window->page().showsState());
+        QCOMPARE(s.window->view().count(), 0);
+    }
+
     void failures_data()
     {
         QTest::addColumn<int>("error");
@@ -302,6 +341,14 @@ private Q_SLOTS:
         QTest::keyClick(s.window.data(), Qt::Key_1, Qt::ControlModifier);
         QCOMPARE(s.window->tabStrip().current(), 0);
         QCOMPARE(s.window->addressBar().path(), s.at(u"x/src"_s));
+        s.window->openInNewTab(s.at(u"y"_s), true);
+        QVERIFY(s.settled(s.at(u"y"_s)));
+        QTest::keyClick(s.window.data(), Qt::Key_1, Qt::ControlModifier);
+        QCOMPARE(s.window->windowTitle(), u"src - QtExplorer"_s);
+        QTest::keyClick(s.window.data(), Qt::Key_Tab, Qt::ControlModifier);
+        QCOMPARE(s.window->windowTitle(), u"y - QtExplorer"_s);
+        QTest::keyClick(s.window.data(), Qt::Key_W, Qt::ControlModifier);
+        QTest::keyClick(s.window.data(), Qt::Key_1, Qt::ControlModifier);
         QTest::keyClick(s.window.data(), Qt::Key_W, Qt::ControlModifier);
         QCOMPARE(s.window->tabStrip().count(), 1);
         QCOMPARE(s.window->tabStrip().title(0), u"src"_s);
@@ -311,6 +358,87 @@ private Q_SLOTS:
         s.window->commands().run(u"closeTab");
         s.window->commands().run(u"closeTab"); // the last one closes the window
         QTRY_VERIFY(!s.window);
+    }
+
+    void manyTabsLeaveTheNewTabButtonFree()
+    {
+        TabStrip strip;
+        strip.resize(600, strip.sizeHint().height());
+        for (int i = 0; i < 20; ++i)
+            strip.insert(i, u"tab %1"_s.arg(i), {});
+        strip.show();
+        const QRect plus = [&] {
+            for (auto *b : strip.findChildren<QAbstractButton *>()) {
+                if (b->accessibleName() == u"New tab")
+                    return b->geometry();
+            }
+            return QRect();
+        }();
+        QVERIFY(plus.isValid());
+        for (const int at : {0, 7, 19}) {
+            strip.setCurrent(at);
+            for (auto *b : strip.findChildren<QAbstractButton *>()) {
+                if (b->text().startsWith(u"tab"))
+                    QVERIFY2(!b->visibleRegion().translated(b->mapTo(&strip, QPoint())).intersects(plus.adjusted(-3, 0, 3, 0)), qPrintable(b->text()));
+            }
+        }
+    }
+
+    void mountPointsAreNotLinks()
+    {
+#ifdef Q_OS_LINUX
+        Shell s;
+        QDir().mkdir(s.at(u"real"_s));
+        QVERIFY(QFile::link(s.at(u"real"_s), s.at(u"link"_s)));
+        QVERIFY(s.open(s.root));
+        QVERIFY(s.window->view().accessibleText(s.window->view().indexOfName(u"link"_s)).contains(u"Folder link"));
+        QVERIFY(s.open(u"/"_s));
+        QVERIFY(s.window->view().indexOfName(u"proc"_s) >= 0);
+        QVERIFY(s.window->view().accessibleText(s.window->view().indexOfName(u"proc"_s)).contains(u"Mounted folder"));
+#endif
+    }
+
+    void focusFollowsWhatIsOnScreen()
+    {
+        std::atomic<int> entered = 0;
+        std::atomic<bool> release = false;
+        Shell s(slowLister(&entered, &release));
+        QDir(s.root).mkpath(u"slow"_s);
+        writeFile(s.at(u"one"_s), 1);
+        QVERIFY(s.open(s.root));
+        MainWindow &w = *s.window;
+        w.activateWindow();
+        QTRY_COMPARE(QApplication::activeWindow(), static_cast<QWidget *>(&w));
+        w.view().setFocus();
+        w.openPath(s.at(u"slow"_s));
+        QAbstractButton *cancel = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (auto *b : w.status().findChildren<QAbstractButton *>()) {
+                if (b->isVisible() && b->text() == u"Cancel")
+                    cancel = b;
+            }
+            return cancel != nullptr;
+        }(), 4000);
+        cancel->setFocus(Qt::TabFocusReason);
+        cancel->click();
+        QVERIFY(w.view().hasFocus());
+        release = true;
+        // F6 reaches the button that an empty result offers.
+        w.view().setFocus();
+        QTest::keyClicks(&w.filterField(), u"nothing"_s);
+        QTRY_VERIFY(w.page().showsState());
+        w.sidebar().setFocus();
+        QTest::keyClick(&w.sidebar(), Qt::Key_F6);
+        auto *button = qobject_cast<QPushButton *>(w.focusWidget());
+        QVERIFY(button && button->text() == u"Clear filter");
+        button->click();
+        QTRY_VERIFY(w.view().hasFocus());
+        // In the sidebar, F6 lands on a row.
+        s.context->refreshDrives();
+        QTRY_VERIFY(!s.context->drives().isEmpty());
+        w.commands().run(u"previousRegion");
+        QVERIFY(w.sidebar().hasFocus());
+        QVERIFY(w.sidebar().current() >= 0 && !w.sidebar().pathAt(w.sidebar().current()).isEmpty());
     }
 
     void addressEditing()
@@ -413,6 +541,30 @@ private Q_SLOTS:
         QTRY_VERIFY(bar.rowOf(s.at(u"child/grandchild"_s)) >= 0);
         QTest::keyClick(&bar, Qt::Key_Left);
         QCOMPARE(bar.rowOf(s.at(u"child/grandchild"_s)), -1);
+    }
+
+    void sidebarKeepsTheCurrentFolderWhenTheTreeChanges()
+    {
+        Shell s(AppContext::Options{.cacheDir = {}, .autoIndex = false, .persist = false}, true);
+        for (const char *name : {"a", "b", "c", "d"})
+            QDir(s.root).mkdir(QString::fromLatin1(name));
+        QVERIFY(s.open(s.root));
+        s.context->refreshDrives();
+        Sidebar &bar = s.window->sidebar();
+        QTRY_VERIFY(bar.rowOf(s.root) >= 0);
+        bar.setExpanded(bar.rowOf(s.root), true);
+        QTRY_VERIFY(bar.rowOf(s.at(u"d"_s)) >= 0);
+        QTRY_VERIFY(s.window->page().controller().isWatching());
+        bar.setCurrent(bar.rowOf(s.at(u"c"_s)));
+        QDir(s.root).rmdir(u"a"_s);
+        QTRY_COMPARE(bar.rowOf(s.at(u"a"_s)), -1);
+        QCOMPARE(bar.pathAt(bar.current()), s.at(u"c"_s));
+        bar.setCurrent(bar.rowOf(s.at(u"d"_s))); // the last one: its old row does not exist afterwards
+        QDir(s.root).rmdir(u"b"_s);
+        QTRY_COMPARE(bar.rowOf(s.at(u"b"_s)), -1);
+        QCOMPARE(bar.pathAt(bar.current()), s.at(u"d"_s));
+        bar.setExpanded(bar.rowOf(s.root), false); // takes the current row away
+        QCOMPARE(bar.pathAt(bar.current()), s.root);
     }
 
     void slowTreeAndCompletionDoNotBlock()

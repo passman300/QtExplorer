@@ -28,6 +28,7 @@ int runApplication(int argc, char **argv, std::function<void(MainWindow &)> read
         auto *window = new MainWindow(context); // deletes itself when it is closed
         if (!context.settings.geometry.isEmpty())
             window->restoreGeometry(context.settings.geometry);
+        window->fitToScreen();
         if (ready)
             ready(*window);
         const QStringList arguments = QApplication::arguments();

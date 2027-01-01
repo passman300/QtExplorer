@@ -6,6 +6,10 @@
 #include <QHBoxLayout>
 #include <QLabel>
 
+namespace {
+constexpr int kSwatch = 12, kSpace = 5;
+}
+
 TreemapLegend::TreemapLegend(TreemapView *view) : QWidget(view), view_(view)
 {
     setAccessibleName(tr("Map colours"));
@@ -43,22 +47,20 @@ void TreemapLegend::sync()
     update();
 }
 
-QSize TreemapLegend::sizeHint() const
+int TreemapLegend::lineHeight() { return qMax(28, QFontMetrics(Theme::instance().font(TextStyle::Small)).height() + 8); }
+
+int TreemapLegend::heightForWidth(int width) const
 {
-    return {320, qMax(28, QFontMetrics(Theme::instance().font(TextStyle::Small)).height() + 8)};
+    int height = 0;
+    entries(width, &height);
+    return height;
 }
 
-void TreemapLegend::paintEvent(QPaintEvent *)
-{
-    QPainter p(this);
-    p.fillRect(rect(), tok(Tok::Chrome));
-    p.fillRect(0, 0, width(), 1, tok(Tok::Line));
+// The buttons stay on the first line.
+void TreemapLegend::resizeEvent(QResizeEvent *) { layout()->setContentsMargins(12, 1, 12, qMax(0, height() - lineHeight())); }
 
-    struct Entry {
-        QColor color;
-        QString text;
-        bool before = false; // text stands before the swatch
-    };
+QVector<TreemapLegend::Entry> TreemapLegend::entries(int width, int *height) const
+{
     QVector<Entry> entries;
     int gap = 12;
     const bool dark = Theme::instance().isDark();
@@ -88,33 +90,45 @@ void TreemapLegend::paintEvent(QPaintEvent *)
         break;
     }
     case TreemapView::Scheme::Depth: {
-        const int levels = view_->frame() ? qBound(1, view_->frame()->levels, 5) : 5;
-        for (int i = 0; i < levels; ++i)
+        for (int i = 0; i < 5; ++i) // always all, or the height would change with the map above it
             entries.push_back({tok(treemap::depthTokens()[size_t(i)]), tr("Level %1").arg(i + 1)});
         break;
     }
     }
 
-    p.setFont(Theme::instance().font(TextStyle::Small));
-    const QFontMetrics fm(p.font());
-    constexpr int kSwatch = 12, kSpace = 5;
-    const auto widthOf = [&](const Entry &e) {
-        return kSwatch + (e.text.isEmpty() ? 0 : kSpace + fm.horizontalAdvance(e.text));
-    };
+    const QFontMetrics fm(Theme::instance().font(TextStyle::Small));
+    const auto widthOf = [&](const Entry &e) { return kSwatch + (e.text.isEmpty() ? 0 : kSpace + fm.horizontalAdvance(e.text)); };
     int total = -gap;
     for (const Entry &e : entries)
         total += widthOf(e) + gap;
-    const int from = buttons_.back()->geometry().right() + 20, to = width() - 12;
-    int x = qMax(from, to - total);
-    const int middle = height() / 2 + 1;
-    for (const Entry &e : entries) {
-        if (x + widthOf(e) > to)
-            break; // no room: the names are also read out when hovering a tile
-        p.setPen(tok(Tok::Text2));
-        const QRect words(x + (e.before ? 0 : kSwatch + kSpace), 1, widthOf(e), height() - 1);
+    const int buttons = 12 + layout()->sizeHint().width() - 24;
+    const int line = lineHeight(), to = width - 12;
+    const bool beside = buttons + 20 + total <= to;
+    int x = beside ? to - total : 12, y = beside ? 0 : line - 6;
+    for (Entry &e : entries) {
+        const int w = widthOf(e);
+        if (x > 12 && x + w > to) {
+            x = 12;
+            y += line - 8;
+        }
+        e.rect = QRect(x, y, w, line);
+        x += w + gap;
+    }
+    *height = y + line;
+    return entries;
+}
+
+void TreemapLegend::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.fillRect(rect(), tok(Tok::Chrome));
+    p.fillRect(0, 0, width(), 1, tok(Tok::Line));
+    p.setFont(Theme::instance().font(TextStyle::Small));
+    p.setPen(tok(Tok::Text2));
+    int height = 0;
+    for (const Entry &e : entries(width(), &height)) {
+        const QRect words = e.rect.adjusted(e.before ? 0 : kSwatch + kSpace, 1, 0, 0);
         p.drawText(words, Qt::AlignLeft | Qt::AlignVCenter, e.text);
-        const int swatch = e.before ? x + widthOf(e) - kSwatch : x;
-        p.fillRect(swatch, middle - kSwatch / 2, kSwatch, kSwatch, e.color);
-        x += widthOf(e) + gap;
+        p.fillRect(e.before ? e.rect.right() + 1 - kSwatch : e.rect.x(), e.rect.y() + e.rect.height() / 2 + 1 - kSwatch / 2, kSwatch, kSwatch, e.color);
     }
 }

@@ -280,8 +280,17 @@ private Q_SLOTS:
         QCOMPARE(spy.count(), 1);
         view.showRenameError(QDir::toNativeSeparators(u"/folder/zeta"_s), u"A file with this name already exists."_s);
         QVERIFY(view.isRenaming());
+        // A name that did not work is there to be corrected.
+        view.beginRename(1);
+        edit = view.viewport()->findChildren<QLineEdit *>().last();
+        edit->setText(u"taken.jpg"_s);
+        QTest::keyClick(edit, Qt::Key_Return);
+        view.showRenameError(QDir::toNativeSeparators(u"/folder/photo.jpg"_s), u"A file with this name already exists."_s);
+        edit = view.viewport()->findChildren<QLineEdit *>().last();
+        QCOMPARE(edit->text(), u"taken.jpg"_s);
+        QCOMPARE(edit->selectedText(), u"taken"_s);
         // The item goes away while it is edited.
-        view.showFolder(snapshot(listing({"photo.jpg"}), view.snapshot()), false);
+        view.showFolder(snapshot(listing({"zeta"}), view.snapshot()), false);
         QVERIFY(!view.isRenaming());
     }
 
@@ -303,12 +312,14 @@ private Q_SLOTS:
             QApplication::sendEvent(view.viewport(), &enter);
             QDropEvent e(at, Qt::CopyAction | Qt::MoveAction, &mime, Qt::LeftButton, modifiers);
             QApplication::sendEvent(view.viewport(), &e);
+            return e.dropAction();
         };
-        drop(view.viewRect(0).center(), {});
+        // The move comes later and is ours: told of a plain move, the source deletes its files now.
+        QCOMPARE(drop(view.viewRect(0).center(), {}), Qt::TargetMoveAction);
         QCOMPARE(spy.count(), 1);
         QCOMPARE(spy[0][1].value<Qt::DropAction>(), Qt::MoveAction);
         QCOMPARE(spy[0][2].toString(), QDir::toNativeSeparators(u"/folder/into"_s));
-        drop({300, 200}, Qt::ControlModifier);
+        QCOMPARE(drop({300, 200}, Qt::ControlModifier), Qt::CopyAction);
         QCOMPARE(spy[1][1].value<Qt::DropAction>(), Qt::CopyAction);
         QCOMPARE(spy[1][2].toString(), QDir::toNativeSeparators(u"/folder"_s));
         // Into itself, and to where it already is.
@@ -316,6 +327,39 @@ private Q_SLOTS:
         drop(view.viewRect(0).center(), {});
         drop({300, 200}, {});
         QCOMPARE(spy.count(), 2);
+    }
+
+    void draggingReadsTheFilesOnce()
+    {
+        struct Counting : QMimeData {
+            mutable int reads = 0;
+            QVariant retrieveData(const QString &type, QMetaType as) const override
+            {
+                ++reads;
+                return QMimeData::retrieveData(type, as);
+            }
+        } mime;
+        mime.setUrls({QUrl::fromLocalFile(u"/elsewhere/x"_s), QUrl::fromLocalFile(u"/folder/into"_s)});
+        FileView view;
+        view.resize(700, 300);
+        view.setAcceptDrops(true);
+        view.show();
+        view.showFolder(snapshot(listing({"into", "other", "file"}, 2)), true);
+        QDragEnterEvent enter({300, 200}, Qt::CopyAction, &mime, Qt::LeftButton, {});
+        QApplication::sendEvent(view.viewport(), &enter);
+        const int reads = mime.reads;
+        for (int i = 0; i < 20; ++i) {
+            QDragMoveEvent move({300, 150 + i}, Qt::CopyAction, &mime, Qt::LeftButton, {});
+            QApplication::sendEvent(view.viewport(), &move);
+            QVERIFY(move.isAccepted());
+        }
+        QDragMoveEvent itself(view.viewRect(0).center(), Qt::CopyAction, &mime, Qt::LeftButton, {});
+        QApplication::sendEvent(view.viewport(), &itself);
+        QVERIFY(!itself.isAccepted());
+        QDragMoveEvent other(view.viewRect(1).center(), Qt::CopyAction, &mime, Qt::LeftButton, {});
+        QApplication::sendEvent(view.viewport(), &other);
+        QVERIFY(other.isAccepted());
+        QCOMPARE(mime.reads, reads);
     }
 
     void thumbnailsAreAskedForWhatIsVisible()

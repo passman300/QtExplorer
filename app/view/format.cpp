@@ -116,10 +116,10 @@ QString localPathOf(const QUrl &url)
 #endif
 }
 
-QString typeText(QStringView extension, quint16 attrs)
+QString typeText(QStringView extension, quint16 attrs, bool mount)
 {
     if (attrs & qtx::kDir)
-        return attrs & qtx::kReparse ? u"Folder link"_s : u"Folder"_s;
+        return mount ? u"Mounted folder"_s : attrs & qtx::kReparse ? u"Folder link"_s : u"Folder"_s;
     if (extension.isEmpty() || extension.size() > 10)
         return u"File"_s;
     static QHash<QString, QString> known;

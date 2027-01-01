@@ -14,7 +14,7 @@ constexpr int kMin = 72, kMax = 220, kHeight = 34, kPlus = 34, kClose = 20;
 
 class TabStrip::Tab : public QAbstractButton {
 public:
-    explicit Tab(TabStrip *strip) : QAbstractButton(strip), strip_(strip)
+    explicit Tab(TabStrip *strip) : QAbstractButton(strip->rail_), strip_(strip)
     {
         setCheckable(true);
         setAttribute(Qt::WA_Hover);
@@ -103,7 +103,7 @@ private:
     bool closeHover_ = false, onClose_ = false, dragging_ = false;
 };
 
-TabStrip::TabStrip(QWidget *parent) : QWidget(parent), plus_(new FlatButton(Glyph::Plus, u"New tab"_s, this))
+TabStrip::TabStrip(QWidget *parent) : QWidget(parent), rail_(new QWidget(this)), plus_(new FlatButton(Glyph::Plus, u"New tab"_s, this))
 {
     setAccessibleName(u"Tabs"_s);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -131,12 +131,12 @@ void TabStrip::place()
         return;
     const int each = qBound(kMin, room / n, kMax);
     scroll_ = qBound(0, scroll_, qMax(0, n * each - room));
+    rail_->setGeometry(0, 0, qMin(room, n * each), height());
     for (int i = 0; i < n; ++i) {
         tabs_[i]->setGeometry(i * each - scroll_, 0, each, height());
         tabs_[i]->show();
     }
     plus_->setGeometry(qMin(room, n * each - scroll_) + 3, (height() - plus_->sizeHint().height()) / 2, plus_->sizeHint().width(), plus_->sizeHint().height());
-    plus_->raise();
 }
 
 void TabStrip::insert(int at, const QString &title, const QString &tip)

@@ -279,7 +279,7 @@ FileView::RowText &FileView::textFor(int index, int nameWidth)
     if (mode_ == Mode::Details && t.index != index) {
         const qtx::Entry &e = entryAt(index);
         prepare(t.date, formatDate(shown_.view->spec.key == SortKey::Created ? e.ctimeMs : e.mtimeMs, today_), small);
-        prepare(t.type, typeText(extensionOf(name), e.attrs), small);
+        prepare(t.type, typeText(extensionOf(name), e.attrs, shown_.isMount(rowAt(index))), small);
         const uint64_t size = shown_.sizeOf(rowAt(index));
         prepare(t.size, size != qtx::kUnknownSize ? formatSize(size) : measuring_ ? u"…"_s : QString(), small);
     }
@@ -470,7 +470,7 @@ QString FileView::accessibleText(int index) const
 {
     const QString name = nameAt(index);
     const qtx::Entry &e = entryAt(index);
-    QStringList parts{name, typeText(extensionOf(name), e.attrs)};
+    QStringList parts{name, typeText(extensionOf(name), e.attrs, shown_.isMount(rowAt(index)))};
     if (const uint64_t size = shown_.sizeOf(rowAt(index)); size != qtx::kUnknownSize)
         parts.append(formatSize(size));
     if (e.mtimeMs)
@@ -542,7 +542,10 @@ void FileView::showEditorError(const QString &text)
         editorError_->setTextFormat(Qt::PlainText);
         editorError_->setFont(Theme::instance().font(TextStyle::Small));
         editorError_->setAutoFillBackground(true);
+        editorError_->setBackgroundRole(QPalette::Window); // not the viewport's, which would hide the colours below
+        editorError_->setForegroundRole(QPalette::WindowText);
         editorError_->setMargin(5);
+        editorError_->setFrameStyle(int(QFrame::Box) | int(QFrame::Plain)); // in the colour of the text
     }
     if (text.isEmpty() || !editor_)
         return editorError_->hide();
@@ -554,7 +557,7 @@ void FileView::showEditorError(const QString &text)
     editorError_->adjustSize();
     const QRect at = editor_->geometry();
     const int x = qBound(0, at.x(), qMax(0, viewport()->width() - editorError_->width()));
-    const int below = at.bottom() + 2;
+    const int below = at.bottom() + 1;
     editorError_->move(x, below + editorError_->height() > viewport()->height() ? at.top() - 1 - editorError_->height() : below);
     editorError_->show();
     editorError_->raise();
@@ -589,6 +592,7 @@ void FileView::commitRename()
             return showEditorError(error);
     }
     closeEditor();
+    asked_ = {path, after};
     Q_EMIT renameRequested(path, after); // the receiver asks about a changed extension
 }
 
@@ -598,7 +602,7 @@ void FileView::showRenameError(const QString &path, const QString &reason)
         return;
     if (const int index = indexOfName(fileNameOf(path)); index >= 0) {
         setCurrent(index);
-        openEditor(index, nameAt(index), reason);
+        openEditor(index, asked_.first == path ? asked_.second : nameAt(index), reason);
     }
 }
 
@@ -659,27 +663,47 @@ void FileView::beginDrag(int index)
     Q_EMIT dragRequested(isSelected(index) ? selectedPaths() : QStringList(pathAt(index)));
 }
 
-Qt::DropAction FileView::dropAction(const QDropEvent &e, const QString &dest, const FileHooks &hooks)
+DraggedFiles::DraggedFiles(const QMimeData &mime)
 {
-    if (!e.mimeData()->hasUrls() || dest.isEmpty())
+    if (!mime.hasUrls())
+        return;
+    for (const QUrl &url : mime.urls()) {
+        const QString path = localPathOf(url);
+        if (path.isEmpty()) {
+            foreign_ = true;
+            continue;
+        }
+        if (first_.isEmpty())
+            first_ = path;
+        paths_.insert(path);
+        parents_.insert(parentOf(path));
+    }
+}
+
+bool DraggedFiles::canGoTo(const QString &dest, Qt::DropAction action) const
+{
+    if (foreign_ || (action == Qt::MoveAction && parents_.contains(dest)))
+        return false;
+    for (QString up = dest; !up.isEmpty(); up = parentOf(up)) {
+        if (paths_.contains(up))
+            return false;
+    }
+    return true;
+}
+
+Qt::DropAction FileView::dropAction(const QDropEvent &e, const DraggedFiles &files, const QString &dest, const FileHooks &hooks)
+{
+    if (files.isEmpty() || dest.isEmpty())
         return Qt::IgnoreAction;
-    const auto urls = e.mimeData()->urls();
     Qt::DropAction action = Qt::CopyAction;
     const auto modifiers = e.modifiers();
     if (modifiers & Qt::ShiftModifier)
         action = Qt::MoveAction;
-    else if (!(modifiers & Qt::ControlModifier) && hooks.sameVolume && !urls.isEmpty())
-        action = hooks.sameVolume(localPathOf(urls.first()), dest) ? Qt::MoveAction : Qt::CopyAction;
+    else if (!(modifiers & Qt::ControlModifier) && hooks.sameVolume)
+        action = hooks.sameVolume(files.first(), dest) ? Qt::MoveAction : Qt::CopyAction;
     if (!(e.possibleActions() & action))
         action = e.possibleActions() & Qt::CopyAction ? Qt::CopyAction : Qt::IgnoreAction;
-    // Moving into the same folder does nothing, and a folder cannot go into itself.
-    for (const QUrl &url : urls) {
-        const QString path = localPathOf(url);
-        if (path.isEmpty() || path == dest || dest.startsWith(path + QLatin1Char(qtx::kSeparator))
-            || (action == Qt::MoveAction && parentOf(path) == dest))
-            return Qt::IgnoreAction;
-    }
-    return action;
+    return files.canGoTo(dest, action) ? action : Qt::IgnoreAction;
 }
 
 QString FileView::dropText(Qt::DropAction action, const QString &dest)
@@ -697,7 +721,7 @@ void FileView::updateDrag(QDropEvent *e)
 {
     const QPoint pos = e->position().toPoint();
     const QString dest = dropFolder(pos);
-    const Qt::DropAction action = dropAction(*e, dest, *hooks_);
+    const Qt::DropAction action = dropAction(*e, dragged_, dest, *hooks_);
     if (action == Qt::IgnoreAction) {
         endDrag();
         e->ignore();
@@ -710,6 +734,8 @@ void FileView::updateDrag(QDropEvent *e)
         dropTag_ = new QLabel(viewport());
         dropTag_->setTextFormat(Qt::PlainText);
         dropTag_->setAutoFillBackground(true);
+        dropTag_->setBackgroundRole(QPalette::Window);
+        dropTag_->setForegroundRole(QPalette::WindowText);
         dropTag_->setMargin(5);
         dropTag_->setAttribute(Qt::WA_TransparentForMouseEvents);
     }
@@ -719,8 +745,11 @@ void FileView::updateDrag(QDropEvent *e)
     dropTag_->setPalette(colors);
     dropTag_->setText(dropText(action, dest));
     dropTag_->adjustSize();
-    const QPoint at = pos + QPoint(16, 18);
-    dropTag_->move(qMin(at.x(), viewport()->width() - dropTag_->width()), qMin(at.y(), viewport()->height() - dropTag_->height()));
+    // Below the picture that hangs at the pointer; where there is no room, above the pointer.
+    QPoint at = pos + QPoint(kDragOffset, kDragOffset + kDragPicture + 4);
+    if (at.y() + dropTag_->height() > viewport()->height())
+        at.setY(pos.y() - dropTag_->height() - 6);
+    dropTag_->move(qBound(0, at.x(), qMax(0, viewport()->width() - dropTag_->width())), at.y());
     dropTag_->show();
 }
 
@@ -734,8 +763,9 @@ void FileView::endDrag()
 void FileView::dragEnterEvent(QDragEnterEvent *e)
 {
     // Accept the enter itself, or no moves arrive; each move then decides for its place.
+    dragged_ = DraggedFiles(*e->mimeData());
     updateDrag(e);
-    if (e->mimeData()->hasUrls())
+    if (!dragged_.isEmpty())
         e->accept();
 }
 
@@ -745,16 +775,22 @@ void FileView::dragMoveEvent(QDragMoveEvent *e)
     updateDrag(e);
 }
 
-void FileView::dragLeaveEvent(QDragLeaveEvent *) { endDrag(); }
+void FileView::dragLeaveEvent(QDragLeaveEvent *)
+{
+    dragged_ = {};
+    endDrag();
+}
 
 void FileView::dropEvent(QDropEvent *e)
 {
     const QString dest = dropFolder(e->position().toPoint());
-    const Qt::DropAction action = dropAction(*e, dest, *hooks_);
+    const Qt::DropAction action = dropAction(*e, dragged_, dest, *hooks_);
+    dragged_ = {};
     endDrag();
     if (action == Qt::IgnoreAction)
         return e->ignore();
-    e->setDropAction(action);
+    // The files move later, on a worker. After a plain move the source would delete them now.
+    e->setDropAction(action == Qt::MoveAction ? Qt::TargetMoveAction : action);
     e->accept();
     Q_EMIT dropRequested(e->mimeData(), action, dest);
 }

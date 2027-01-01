@@ -8,6 +8,18 @@
 namespace {
 constexpr int kLoadingMs = 150, kLongMs = 2000;
 constexpr int kMaxHistory = 200;
+
+// The listing does not tell a mounted drive from a link. There are few of both.
+std::shared_ptr<const std::vector<uint32_t>> mountsIn(const qtx::DirListing &listing, const qtx::CancelToken &token)
+{
+    auto out = std::make_shared<std::vector<uint32_t>>();
+    for (uint32_t i = 0; i < listing.entries.size() && !token.cancelled(); ++i) {
+        const quint16 attrs = listing.entries[i].attrs;
+        if (attrs & qtx::kDir && attrs & qtx::kReparse && platform::isMountPoint(qtx::joinPath(listing.path, listing.name(i))))
+            out->push_back(i);
+    }
+    return out;
+}
 }
 
 TabController::TabController(AppContext &ctx, qtx::ViewSpec spec, QObject *parent) : QObject(parent), ctx_(ctx), spec_(std::move(spec))
@@ -144,24 +156,22 @@ void TabController::list(bool relist)
     listingNow_ = true;
     changedAgain_ = false;
     clock_.start();
-    const bool watch = !relist || !watching_;
-    // A watcher must exist before the folder is read, or a change in between is missed.
-    const qtx::CancelToken watchToken = watch ? watchToken_.renew() : watchToken_;
-    if (watch && watcher_) {
+    // A watcher must exist before the folder is read, or a change in between is missed. A new
+    // one each time: the old one may watch a folder that was deleted and made again since.
+    const qtx::CancelToken watchToken = watchToken_.renew();
+    if (watcher_) {
         watching_ = false;
         ctx_.jobs().run(qtx::Lane::Io, {}, [w = std::exchange(watcher_, nullptr)](const qtx::CancelToken &) mutable { w.reset(); });
     }
     ctx_.jobs().run(qtx::Lane::Io, listToken_.renew(),
                     [=, this, jobs = &ctx_.jobs(), lister = ctx_.lister(), live = live_, before = relist ? shown_.view : qtx::ViewPtr(),
                      oldSizes = relist && shown_.view && shown_.view->listing == listing_ ? sizes_ : nullptr](const qtx::CancelToken &token) {
-        if (watch) {
-            auto watcher = std::make_shared<qtx::DirWatcher>(path, [=, this] { jobs->post(watchToken, [this] { folderChanged(); }); });
-            const bool works = bool(watcher->status());
-            jobs->post(watchToken, [this, watcher, works] {
-                watcher_ = watcher;
-                watching_ = works;
-            });
-        }
+        auto watcher = std::make_shared<qtx::DirWatcher>(path, [=, this] { jobs->post(watchToken, [this] { folderChanged(); }); });
+        const bool works = bool(watcher->status());
+        jobs->post(watchToken, [this, watcher = std::move(watcher), works] {
+            watcher_ = watcher;
+            watching_ = works;
+        });
         qtx::ViewPtr from = before;
         lister(path, token, [&](qtx::ListEvent event) {
             // Reading again shows nothing until it is complete, or a big folder would shrink
@@ -189,6 +199,8 @@ void TabController::list(bool relist)
             if (!snapshot.view)
                 return;
             from = snapshot.view;
+            if (event.last)
+                snapshot.mounts = mountsIn(*event.listing, token);
             jobs->post(token, [=, this, status = event.status, last = event.last] { deliver(snapshot, number, status, last); });
         });
     });
@@ -206,6 +218,8 @@ void TabController::deliver(FolderSnapshot snapshot, quint64 specNumber, const q
         failed_ = true;
         shown_ = {};
         listing_ = nullptr;
+        buildToken_.cancel(); // or the old files come back
+        sizesToken_.cancel();
         dropWatcher();
         Q_EMIT failed(where, status);
         return;
@@ -218,6 +232,7 @@ void TabController::deliver(FolderSnapshot snapshot, quint64 specNumber, const q
     stopLoading();
     listing_ = snapshot.view->listing;
     sizes_ = snapshot.sizes;
+    mounts_ = snapshot.mounts;
     buildToken_.cancel();
     if (specNumber != live_->number || (snapshot.from && snapshot.from != shown_.view)) {
         // Sorted for a view that is no longer wanted, or related to one that is no longer shown.
@@ -291,11 +306,12 @@ void TabController::rebuild()
     if (!listing_ || opening_)
         return;
     ctx_.jobs().run(qtx::Lane::Cpu, buildToken_.renew(),
-                    [this, jobs = &ctx_.jobs(), listing = listing_, spec = spec_, sizes = sizes_, from = shown_.view](const qtx::CancelToken &token) {
+                    [this, jobs = &ctx_.jobs(), listing = listing_, spec = spec_, sizes = sizes_, mounts = mounts_, from = shown_.view](const qtx::CancelToken &token) {
         const bool kept = from && from->listing == listing;
         FolderSnapshot snapshot = makeSnapshot(listing, spec, sizes, from, kept, token);
         if (!snapshot.view)
             return;
+        snapshot.mounts = mounts;
         jobs->post(token, [this, snapshot] {
             shown_ = snapshot;
             Q_EMIT published(shown_, false, history_[at_]);

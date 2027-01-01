@@ -87,6 +87,7 @@ private:
     FolderSnapshot shown_;
     qtx::ListingPtr listing_;   // the newest one, which shown_ may not reflect yet
     std::shared_ptr<const std::vector<uint64_t>> sizes_; // for listing_
+    std::shared_ptr<const std::vector<uint32_t>> mounts_; // for listing_
 
     ScopedToken listToken_, buildToken_, sizesToken_, watchToken_, nearestToken_;
     std::shared_ptr<qtx::DirWatcher> watcher_;

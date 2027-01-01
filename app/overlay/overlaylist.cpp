@@ -38,7 +38,13 @@ void OverlayList::append(const QVector<Overlay::Row> &more)
     viewport()->update();
 }
 
-void OverlayList::setTerms(const QStringList &terms) { terms_ = terms; }
+void OverlayList::setTerms(const QStringList &terms)
+{
+    if (terms == terms_)
+        return;
+    terms_ = terms;
+    viewport()->update(); // the rows may stay the same
+}
 
 void OverlayList::selectFirst()
 {
