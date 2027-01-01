@@ -199,7 +199,7 @@ private Q_SLOTS:
         // Cut in the middle of a character: still UTF-8 if the file goes on.
         QCOMPARE(*decodeText(QStringLiteral("abc €").toUtf8().chopped(1), true), QStringLiteral("abc "));
         QCOMPARE(*decodeText({}, false), QString());
-        QVERIFY(!decodeText(QByteArray("\x7F" "ELF\x02\x01\x01\0\0\0\0\0\x03\0\x3E\0", 20), false));
+        QVERIFY(!decodeText(QByteArray("\x7F" "ELF\x02\x01\x01\0\0\0\0\0\x03\0\x3E\0", 16), false));
         QVERIFY(!decodeText(QByteArray(300, '\x01'), false));
         QByteArray noise;
         for (quint32 i = 0, r = 1; i < 4000; ++i)
