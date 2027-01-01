@@ -391,7 +391,7 @@ void Sidebar::paintItem(QPainter &p, const Cell &cell, const ItemState &)
         p.setFont(theme.font(TextStyle::Small));
         int w = p.fontMetrics().horizontalAdvance(note);
         const int name = QFontMetrics(theme.font(TextStyle::Body)).horizontalAdvance(label);
-        if (x + 22 + name + 8 + w > right)
+        if (right - w - 8 - (x + 22) <= name)
             w = 0; // the name matters more; the line below still shows how full it is
         p.setPen(tok(low ? Tok::Danger : Tok::Text2));
         if (w) {

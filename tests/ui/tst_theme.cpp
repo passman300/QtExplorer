@@ -39,6 +39,27 @@ private Q_SLOTS:
             QVERIFY(contrast(Tok::Danger, Tok::DangerBg) >= 4.5);
         }
     }
+    void textFollowsTheSystemFont()
+    {
+        const Theme &t = Theme::instance();
+        const QFont before = QApplication::font();
+        QFont f = before;
+#ifdef Q_OS_WIN
+        const double usual = 9;
+#else
+        const double usual = 11;
+#endif
+        f.setPointSizeF(usual);
+        QApplication::setFont(f);
+        QTRY_COMPARE(t.font(TextStyle::Body).pixelSize(), 13);
+        const int row = t.rowHeight(26);
+        f.setPointSizeF(usual * 1.5);
+        QApplication::setFont(f);
+        QTRY_COMPARE(t.font(TextStyle::Body).pixelSize(), 20);
+        QCOMPARE(t.font(TextStyle::Title).pixelSize(), 24);
+        QVERIFY(t.rowHeight(26) > row);
+        QApplication::setFont(before);
+    }
     void typesByExtension()
     {
         QCOMPARE(typeToken(u"PNG"), Tok::Image);

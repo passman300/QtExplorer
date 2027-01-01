@@ -426,14 +426,17 @@ void Overlay::showPalette()
         for (qsizetype i = 0; i < qMin(most, from.size()); ++i)
             rows.append(from[i].second);
     };
-    // What was typed for a command finds it at the top, whatever folders are called. But "old"
-    // does not mean "New folder".
-    const bool commandsFirst = !terms.isEmpty() && !commands.isEmpty() && commands.first().first < kInsideWord;
-    if (commandsFirst)
+    if (terms.isEmpty()) {
+        group(u"Folders"_s, folders, kFoldersIdle);
         group(u"Commands"_s, commands, commands.size());
-    group(u"Folders"_s, folders, terms.isEmpty() ? kFoldersIdle : kFoldersFound);
-    if (!commandsFirst)
-        group(u"Commands"_s, commands, commands.size());
+    } else {
+        // What was typed for a command finds it at the top, whatever folders are called. But
+        // "old" does not mean "New folder".
+        const auto inside = std::ranges::partition_point(commands, [](const auto &c) { return c.first < kInsideWord; });
+        group(u"Commands"_s, {commands.begin(), inside}, commands.size());
+        group(u"Folders"_s, folders, kFoldersFound);
+        group(u"Other commands"_s, {inside, commands.end()}, commands.size());
+    }
     setRows(std::move(rows));
 }
 

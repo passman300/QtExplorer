@@ -35,6 +35,7 @@ TreemapView::TreemapView(qtx::IndexService &index, QWidget *parent) : QWidget(pa
     connect(&slow_, &QTimer::timeout, this, [this] { setState(State::Measuring); });
     legend_ = new TreemapLegend(this);
     connect(&Theme::instance(), &Theme::changed, this, [this] {
+        placeLegend();
         rebuild(true);
         legend_->update();
         update();
@@ -191,6 +192,7 @@ void TreemapView::setScheme(Scheme scheme)
         return;
     scheme_ = scheme;
     legend_->sync();
+    placeLegend(); // the new meanings may take another number of lines
     rebuild(true);
     Q_EMIT schemeChanged();
 }
@@ -421,10 +423,15 @@ void TreemapView::paintEvent(QPaintEvent *event)
         frameRect(frame_->tiles[size_t(hover_)].rect, 2, tok(Tok::Text));
 }
 
+void TreemapView::placeLegend()
+{
+    const int height = legend_->heightForWidth(width());
+    legend_->setGeometry(0, this->height() - height, width(), height);
+}
+
 void TreemapView::resizeEvent(QResizeEvent *)
 {
-    const int height = legend_->sizeHint().height();
-    legend_->setGeometry(0, this->height() - height, width(), height);
+    placeLegend();
     setHover(-1);
     rebuild(false);
 }

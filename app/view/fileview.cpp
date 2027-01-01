@@ -542,7 +542,10 @@ void FileView::showEditorError(const QString &text)
         editorError_->setTextFormat(Qt::PlainText);
         editorError_->setFont(Theme::instance().font(TextStyle::Small));
         editorError_->setAutoFillBackground(true);
+        editorError_->setBackgroundRole(QPalette::Window); // not the viewport's, which would hide the colours below
+        editorError_->setForegroundRole(QPalette::WindowText);
         editorError_->setMargin(5);
+        editorError_->setFrameStyle(int(QFrame::Box) | int(QFrame::Plain)); // in the colour of the text
     }
     if (text.isEmpty() || !editor_)
         return editorError_->hide();
@@ -554,7 +557,7 @@ void FileView::showEditorError(const QString &text)
     editorError_->adjustSize();
     const QRect at = editor_->geometry();
     const int x = qBound(0, at.x(), qMax(0, viewport()->width() - editorError_->width()));
-    const int below = at.bottom() + 2;
+    const int below = at.bottom() + 1;
     editorError_->move(x, below + editorError_->height() > viewport()->height() ? at.top() - 1 - editorError_->height() : below);
     editorError_->show();
     editorError_->raise();
@@ -731,6 +734,8 @@ void FileView::updateDrag(QDropEvent *e)
         dropTag_ = new QLabel(viewport());
         dropTag_->setTextFormat(Qt::PlainText);
         dropTag_->setAutoFillBackground(true);
+        dropTag_->setBackgroundRole(QPalette::Window);
+        dropTag_->setForegroundRole(QPalette::WindowText);
         dropTag_->setMargin(5);
         dropTag_->setAttribute(Qt::WA_TransparentForMouseEvents);
     }

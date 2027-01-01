@@ -80,6 +80,7 @@ private:
     void rebuild(bool keepLayout);
     void build(std::vector<qtx::IndexService::MapNode>, treemap::FramePtr from, bool keepLayout);
     void present(treemap::FramePtr);
+    void placeLegend();
     void setState(State);
     void retire(treemap::FramePtr);
     int tileAt(QPoint) const;
