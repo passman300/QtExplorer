@@ -15,8 +15,6 @@
 #include <sstream>
 #include <thread>
 
-#undef small // rpcndr.h
-
 namespace compare {
 
 namespace fs = std::filesystem;

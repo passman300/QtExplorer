@@ -5,6 +5,9 @@
 
 #include <windows.h>
 
+#include <ole2.h> // left out by WIN32_LEAN_AND_MEAN
+#undef small       // defined in there
+
 #include <atomic>
 #include <memory>
 #include <set>

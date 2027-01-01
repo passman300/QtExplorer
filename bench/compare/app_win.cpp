@@ -1,7 +1,5 @@
 #include "win.h"
 
-#include <ole2.h> // the others need it, and WIN32_LEAN_AND_MEAN leaves it out
-
 #include <bcrypt.h>
 #include <dwmapi.h>
 #include <psapi.h>
@@ -326,8 +324,10 @@ struct Session::Impl {
         }
         std::vector<std::byte> buffer(sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + 1000 * sizeof(ULONG_PTR));
         auto *list = reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST *>(buffer.data());
-        if (QueryInformationJobObject(job.h, JobObjectBasicProcessIdList, list, DWORD(buffer.size()), nullptr))
-            out.assign(list->ProcessIdList, list->ProcessIdList + list->NumberOfProcessIdsInList);
+        if (QueryInformationJobObject(job.h, JobObjectBasicProcessIdList, list, DWORD(buffer.size()), nullptr)) {
+            for (DWORD i = 0; i < list->NumberOfProcessIdsInList; ++i)
+                out.push_back(DWORD(list->ProcessIdList[i]));
+        }
         return out;
     }
     bool run(const std::vector<std::string> &args, const std::string &folder, int64_t &began, DWORD &error)
