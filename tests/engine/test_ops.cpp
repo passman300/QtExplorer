@@ -1225,7 +1225,7 @@ TEST(ops, real_cancel_midway)
     for (const OpKind kind : {OpKind::Copy, OpKind::DeleteForever}) {
         Rig t;
         t.dir.dir("src");
-        constexpr int kFiles = 1500;
+        const int kFiles = kind == OpKind::Copy ? 8000 : 1500; // copying is much quicker
         for (int i = 0; i < kFiles; ++i)
             writeFile(t.dir / ("src/" + std::to_string(i)), std::string(40000, char('a' + i % 26)));
         const auto before = tree(t.dir / "src");
@@ -1291,6 +1291,67 @@ TEST(ops, real_locked_files_and_links)
     SetFileAttributesW(widePath(dst + "/f").c_str(), FILE_ATTRIBUTE_READONLY);
     CHECK(t.run(request(OpKind::Copy, {t.dir / "f"}, dst, {{t.dir / "f", Policy::Replace}})).status);
     CHECK_EQ(readFile(dst + "/f"), "new");
+}
+
+// Files are copied without the shell, which only gets what needs it.
+TEST(ops, windows_copies_keep_what_a_file_has)
+{
+    Rig t;
+    const std::string dst = t.dir.dir("dst");
+    t.dir.dir("src/empty");
+    for (int i = 0; i < 100; ++i)
+        writeFile(joinPath(t.dir.dir("src/sub" + std::to_string(i % 7)), "f" + std::to_string(i)), std::string(size_t(i) * 97, 'x'));
+    writeFile(t.dir / "src/large", std::string(9'000'000, 'L'));
+    writeFile(t.dir / "src/ro", "ro");
+    SetFileAttributesW(widePath(t.dir / "src/ro").c_str(), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN);
+    const bool real = test::realWindows();
+    if (real) {
+        writeFile(t.dir / "src/large:Zone.Identifier", "[ZoneTransfer]");
+        CHECK(CreateSymbolicLinkW(widePath(t.dir / "src/link").c_str(), widePath(t.dir / "src/sub1").c_str(), SYMBOLIC_LINK_FLAG_DIRECTORY));
+    }
+    SetFileAttributesW(widePath(t.dir / "src/sub2").c_str(), FILE_ATTRIBUTE_HIDDEN);
+    auto wanted = tree(t.dir / "src");
+    const OpResult r = t.run(request(OpKind::Copy, {t.dir / "src"}, dst));
+    CHECK(r.status);
+    CHECK_EQ(r.problemCount, 0u);
+    CHECK(tree(dst + "/src") == wanted);
+    CHECK_EQ(ops::lookup(dst + "/src/large").mtimeMs / 2000, ops::lookup(t.dir / "src/large").mtimeMs / 2000);
+    if (real) { // wine drops these
+        CHECK_EQ(GetFileAttributesW(widePath(dst + "/src/ro").c_str()) & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN),
+                 DWORD(FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN));
+        CHECK_EQ(readFile(dst + "/src/large:Zone.Identifier"), "[ZoneTransfer]");
+        CHECK(GetFileAttributesW(widePath(dst + "/src/sub2").c_str()) & FILE_ATTRIBUTE_HIDDEN);
+        const DWORD link = GetFileAttributesW(widePath(dst + "/src/link").c_str());
+        std::printf("  a link became: %lx\n", link);
+        CHECK(link != INVALID_FILE_ATTRIBUTES);
+    }
+    SetFileAttributesW(widePath(t.dir / "src/ro").c_str(), FILE_ATTRIBUTE_NORMAL);
+    SetFileAttributesW(widePath(dst + "/src/ro").c_str(), FILE_ATTRIBUTE_NORMAL);
+}
+
+TEST(ops, real_speed)
+{
+    if (!onRealWindows())
+        return;
+    Rig t;
+    std::vector<std::string> sources;
+    t.dir.dir("src");
+    for (int i = 0; i < 1000; ++i) {
+        sources.push_back(t.dir / ("src/" + std::to_string(i)));
+        writeFile(sources.back(), std::string(16000, 'x'));
+    }
+    const auto timed = [](const char *what, auto &&act) {
+        const auto start = std::chrono::steady_clock::now();
+        CHECK(act().status);
+        std::printf("  %s: %.0f ms\n", what, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    };
+    timed("copy 1000 files", [&] { return t.run(request(OpKind::Copy, sources, t.dir.dir("dst"))); });
+    timed("recycle the copies", [&] { return t.undo(); });
+    timed("copy them again", [&] { return t.redo(); });
+    timed("copy their folder", [&] { return t.run(request(OpKind::Copy, {t.dir / "src"}, t.dir.dir("dst2"))); });
+    sources.resize(500);
+    timed("recycle 500 files", [&] { return t.run(request(OpKind::Recycle, sources)); });
+    timed("restore them", [&] { return t.undo(); });
 }
 
 // Longer than MAX_PATH. Either it works or it is refused with a reason; nothing gets lost.

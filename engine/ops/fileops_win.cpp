@@ -1,5 +1,6 @@
 #include "core/os.h"
 #include "core/utf.h"
+#include "ops/fastcopy_win.h"
 #include "ops/ops_p.h"
 #include "ops/shellop_win.h"
 
@@ -236,6 +237,21 @@ bool hasBin(const std::string &path)
     return GetVolumePathNameW(widePath(path).c_str(), volume, MAX_PATH + 1) && GetDriveTypeW(volume) == DRIVE_FIXED;
 }
 
+void copyNew(Work &w, std::vector<ShellItem> &items, void *owner)
+{
+    std::vector<ShellItem> rest;
+    std::vector<size_t> index;
+    copyFast(w, items, rest, index);
+    if (!w.stopped())
+        runShell(w, Verb::Copy, rest, owner);
+    for (size_t i = 0; i < rest.size(); ++i) {
+        if (index[i] != kInside)
+            items[index[i]] = std::move(rest[i]);
+        else if (!rest[i].done && rest[i].why != Why::Cancelled)
+            w.problem(rest[i].from, rest[i].to, rest[i].why, rest[i].status);
+    }
+}
+
 } // namespace
 
 void transfer(Work &w, Plan plan, bool move, void *owner)
@@ -271,7 +287,10 @@ void transfer(Work &w, Plan plan, bool move, void *owner)
                 w.setItem(a->item, Why::Cancelled);
             continue;
         }
-        runShell(w, move ? Verb::Move : Verb::Copy, items, owner);
+        if (move || replace)
+            runShell(w, move ? Verb::Move : Verb::Copy, items, owner);
+        else
+            copyNew(w, items, owner);
         for (size_t i = 0; i < items.size(); ++i) {
             const ShellItem &s = items[i];
             report(w, s, actions[i]->item);
