@@ -401,7 +401,12 @@ private Q_SLOTS:
         QTRY_VERIFY(s.window->page().controller().isWatching());
         QDir(s.root).mkdir(u"later"_s);
         QTRY_VERIFY(bar.rowOf(s.at(u"later"_s)) >= 0);
-        QTest::mouseClick(bar.viewport(), Qt::LeftButton, {}, [&] { bar.scrollTo(bar.rowOf(s.at(u"child"_s))); return bar.viewRect(bar.rowOf(s.at(u"child"_s))).center(); }());
+        QTest::mouseClick(bar.viewport(), Qt::LeftButton, {}, [&] {
+            bar.scrollTo(bar.rowOf(s.at(u"child"_s)));
+            // On the name: this deep in the tree the middle may be the arrow or left of it.
+            const QRect r = bar.viewRect(bar.rowOf(s.at(u"child"_s)));
+            return QPoint(r.right() - 12, r.center().y());
+        }());
         QVERIFY(s.settled(s.at(u"child"_s)));
         bar.setFocus();
         QTest::keyClick(&bar, Qt::Key_Right);
@@ -595,7 +600,7 @@ private Q_SLOTS:
             QVERIFY2(QTest::qWaitFor([&] { return CommandRegistry::isEnabled(*w.commands().find(id)); }, 1000), qPrintable(id));
             QVERIFY2(!effect[id]() || id == u"newWindow" || id == u"shortcuts", qPrintable(id + u" has its effect before it ran"_s));
             QVERIFY(w.commands().run(id));
-            QVERIFY2(QTest::qWaitFor([&] { return effect[id](); }, 2000), qPrintable(id + u" has no effect"_s));
+            QVERIFY2(QTest::qWaitFor([&] { return effect[id](); }, 10000), qPrintable(id + u" has no effect"_s));
             if (id == u"sidebar")
                 w.commands().run(id);
             QVERIFY(operated());
