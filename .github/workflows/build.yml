@@ -30,6 +30,9 @@ jobs:
       - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
         with:
           version: "6.11.3" # 6.11.2 is the first with the fixes for CVE-2026-6210 and CVE-2026-8168 in Qt SVG
+          # aqtinstall 3.3.0, the newest release, cannot find Qt 6.11 for Windows. This is the
+          # commit that added it (pull request 1000). Go back to a release once there is one.
+          aqtsource: git+https://github.com/miurahr/aqtinstall.git@8c3695d4a4e1ceabf6a74dc6c79681656dc6b74b
           arch: ${{ matrix.arch }}
           modules: qtmultimedia qtpdf
           tools: ${{ matrix.tools }}
