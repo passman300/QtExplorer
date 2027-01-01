@@ -916,6 +916,12 @@ void MainWindow::setPreviewEnlarged(bool on)
         preview_->setMaximumWidth(QWIDGETSIZE_MAX);
         preview_->show();
         content_->hide();
+        const int side = sidebar_->isHidden() || sidebarOver_ ? 0 : sidebar_->width();
+        QList<int> sizes(splitter_->count(), 0);
+        sizes[splitter_->indexOf(preview_)] = splitter_->width() - side - (side ? splitter_->handleWidth() : 0);
+        if (const int at = splitter_->indexOf(sidebar_); at >= 0)
+            sizes[at] = side;
+        splitter_->setSizes(sizes);
         preview_->setFocus(Qt::OtherFocusReason);
     } else {
         content_->show();

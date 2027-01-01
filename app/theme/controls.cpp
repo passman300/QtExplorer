@@ -89,7 +89,7 @@ void FlatButton::paintEvent(QPaintEvent *)
     if (label_) {
         p.setFont(textFont());
         p.setPen(ink);
-        const QRect at(x, 0, right - x - 2, height());
+        const QRect at = glyph_ == Glyph::None && !dropDown_ ? rect().adjusted(4, 0, -4, 0) : QRect(x, 0, right - x - 2, height());
         p.drawText(at, Qt::AlignVCenter | (glyph_ == Glyph::None ? Qt::AlignHCenter : Qt::AlignLeft) | Qt::TextSingleLine, p.fontMetrics().elidedText(text(), Qt::ElideMiddle, at.width() + 1));
     }
     if (dropDown_)

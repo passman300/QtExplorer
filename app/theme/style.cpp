@@ -44,7 +44,7 @@ public:
             const bool focus = o->state & State_HasFocus;
             const auto *f = qstyleoption_cast<const QStyleOptionFrame *>(o);
             if (f && f->lineWidth <= 0) {
-                p->fillRect(o->rect, tok(Tok::Surface));
+                p->fillRect(o->rect, o->palette.base()); // it lies on someone else's surface
                 return;
             }
             frame(p, o->rect, tok(focus ? Tok::Focus : Tok::Control), tok(Tok::Surface), 2, focus ? 2 : 1);

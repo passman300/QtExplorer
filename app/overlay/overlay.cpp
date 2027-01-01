@@ -496,7 +496,7 @@ void Overlay::sync()
                     left = u"Searching… %1 found"_s.arg(formatCount(finder_->total()));
             } else if (finder_->total()) {
                 left = u"%1 in %2 ms"_s.arg(plural(finder_->total(), "result", "results"),
-                                            finder_->ms() < 10 ? QLocale().toString(finder_->ms(), 'f', 1) : formatCount(quint64(finder_->ms() + 0.5)));
+                                            finder_->ms() < 0.05 ? u"under 0.1"_s : finder_->ms() < 10 ? QLocale().toString(finder_->ms(), 'f', 1) : formatCount(quint64(finder_->ms() + 0.5)));
                 if (quint64(shown) < finder_->total())
                     left += u", the first %1 are shown"_s.arg(formatCount(quint64(shown)));
             } else if (!scanning && usable) {

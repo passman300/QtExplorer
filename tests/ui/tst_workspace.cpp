@@ -233,9 +233,11 @@ private Q_SLOTS:
 
         // Enlarged, arrows go on through the files, and Space closes.
         select(u"big.bin"_s);
+        const int sidebarWidth = window().sidebar().width();
         press(Qt::Key_Space);
         QVERIFY(window().isPreviewEnlarged() && all().preview().isEnlarged());
         QTRY_VERIFY(all().preview().width() > 700 && !window().view().isVisible());
+        QVERIFY(qAbs(window().sidebar().width() - sidebarWidth) <= 1);
         press(Qt::Key_Down);
         QTRY_COMPARE(window().selectedPaths(), QStringList(at(u"notes.txt"_s)));
         QTRY_COMPARE(all().preview().kind(), PreviewContent::Kind::Text);

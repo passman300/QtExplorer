@@ -301,10 +301,10 @@ QImage render(const Data &data, const std::vector<Tile> &tiles, QSize size, cons
         if (r.width() < 48 || r.height() < 20)
             continue;
         p.setPen(label);
-        const QRect inner = r.adjusted(5, 2, -5, -2);
+        const QRect inner = r.adjusted(7, 5, -7, -2);
         const QString line = fm.elidedText(name(), Qt::ElideMiddle, inner.width());
-        if (r.height() < 2 * fm.height() + 4 || r.width() < 64 || r.height() < 36) {
-            p.drawText(inner, r.height() < 36 ? Qt::AlignLeft | Qt::AlignVCenter : Qt::AlignLeft | Qt::AlignTop, line);
+        if (r.height() < 2 * fm.height() + 7 || r.width() < 64 || r.height() < 36) {
+            p.drawText(r.height() < 36 ? r.adjusted(7, 1, -7, -1) : inner, r.height() < 36 ? Qt::AlignLeft | Qt::AlignVCenter : Qt::AlignLeft | Qt::AlignTop, line);
             continue;
         }
         p.drawText(inner, Qt::AlignLeft | Qt::AlignTop, line);
