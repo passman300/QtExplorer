@@ -1,0 +1,52 @@
+// Which apps qtx_compare measures, and where it looks for them.
+// Is one installed somewhere else? Add a line such as:  "path": "D:\\Tools\\Glint.exe",
+// Write every \ twice. Patterns may use * and %VARIABLES%; a bare name is looked up in the
+// registry (App Paths) and in PATH.
+{
+  "apps": [
+    {
+      "id": "qtexplorer",
+      "name": "QtExplorer",
+      "home": "https://github.com/passman300/QtExplorer",
+      "find": ["%TOOL%\\..\\bin\\QtExplorer.exe", "%TOOL%\\..\\..\\app\\QtExplorer.exe", "QtExplorer.exe"],
+      "args": ["{folder}"]
+    },
+    {
+      "id": "explorer",
+      "name": "File Explorer",
+      "kind": "explorer",
+      "find": ["%SystemRoot%\\explorer.exe"],
+      "args": ["{folder}"]
+    },
+    {
+      // Portable arke.exe, installer, or: scoop install arke/arke
+      "id": "arke",
+      "name": "Arke",
+      "home": "https://github.com/Koimsurai/Arke",
+      "find": ["arke.exe", "%LOCALAPPDATA%\\Programs\\Arke\\arke.exe", "%LOCALAPPDATA%\\Arke\\arke.exe",
+               "%ProgramFiles%\\Arke\\arke.exe", "%USERPROFILE%\\scoop\\apps\\arke\\current\\arke.exe",
+               "%USERPROFILE%\\Downloads\\arke*.exe"],
+      "args": ["{folder}"],
+      "quit": ["--quit"]
+    },
+    {
+      // Velopack installer, or: scoop install rustyfiles/rustyfiles
+      // The program in "current" is the app itself; the one above it only starts it.
+      "id": "rustyfiles",
+      "name": "Rusty Files",
+      "home": "https://github.com/gelenmedya/rustyfiles",
+      "find": ["%LOCALAPPDATA%\\rustyfiles\\current\\rustyfiles.exe", "%USERPROFILE%\\scoop\\apps\\rustyfiles\\current\\current\\rustyfiles.exe",
+               "%USERPROFILE%\\scoop\\apps\\rustyfiles\\current\\rustyfiles.exe", "rustyfiles.exe"],
+      "args": ["{folder}"]
+    },
+    {
+      // Installer, portable zip, winget install shadijhade.Glint, or: scoop install shadijhade/glint
+      "id": "glint",
+      "name": "Glint",
+      "home": "https://github.com/shadijhade/glint",
+      "find": ["Glint.exe", "%LOCALAPPDATA%\\Glint\\Glint.exe", "%LOCALAPPDATA%\\Programs\\Glint\\Glint.exe",
+               "%USERPROFILE%\\scoop\\apps\\glint\\current\\Glint.exe"],
+      "args": ["{folder}"]
+    }
+  ]
+}
