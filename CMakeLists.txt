@@ -49,6 +49,12 @@ if(QTX_BUILD_APP)
     add_subdirectory(app)
 endif()
 
+if(MSVC) # the runtime goes beside the program, so that nothing has to be installed first
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION bin)
+    set(CMAKE_INSTALL_UCRT_LIBRARIES OFF) # part of Windows 10 and later
+    include(InstallRequiredSystemLibraries)
+endif()
+
 if(QTX_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests/engine)

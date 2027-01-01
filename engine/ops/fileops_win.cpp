@@ -332,8 +332,11 @@ void removeAll(Work &w, const OpRequest &request, bool forever)
     w.bytesTotal = 0;
     if (!w.stopped())
         runShell(w, forever ? Verb::Delete : Verb::Recycle, items, request.ownerWindow);
-    for (size_t i = 0; i < items.size(); ++i)
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (!forever)
+            w.result.items[index[i]].to = items[i].created;
         report(w, items[i], index[i]);
+    }
 }
 
 } // namespace

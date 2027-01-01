@@ -42,7 +42,7 @@ bool sound(const NtfsGeometry &g)
         return std::has_single_bit(v) && v >= low && v <= high;
     };
     return power(g.sectorBytes, 512, 4096) && power(g.clusterBytes, g.sectorBytes, 2u << 20)
-        && power(g.recordBytes, 1024, 4096) && g.totalClusters <= INT64_MAX / g.clusterBytes
+        && power(g.recordBytes, 1024, 4096) && g.totalClusters <= uint64_t(INT64_MAX) / g.clusterBytes
         && g.mftLcn < g.totalClusters && g.mftValidBytes >= (kMftRootRecord + 1) * g.recordBytes
         && mftRecordCount(g) < UINT32_MAX;
 }

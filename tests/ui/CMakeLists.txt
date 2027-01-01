@@ -1,5 +1,8 @@
 # Each tst_<name>.cpp is one Qt Test program and is picked up by name.
 file(GLOB ui_tests CONFIGURE_DEPENDS tst_*.cpp)
+if(NOT WIN32)
+    list(FILTER ui_tests EXCLUDE REGEX "_win\\.cpp$")
+endif()
 foreach(source ${ui_tests})
     get_filename_component(name ${source} NAME_WE)
     add_executable(${name} ${source})
@@ -7,4 +10,7 @@ foreach(source ${ui_tests})
     target_link_libraries(${name} PRIVATE qtx_app Qt6::Test)
     add_test(NAME ui.${name} COMMAND ${name})
     set_tests_properties(ui.${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+    if(name MATCHES "_win$") # these want the real clipboard and desktop
+        set_tests_properties(ui.${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
+    endif()
 endforeach()

@@ -1,5 +1,8 @@
 # test_<suite>.cpp holds one suite and is picked up by name.
 file(GLOB test_sources CONFIGURE_DEPENDS test_*.cpp)
+if(NOT WIN32)
+    list(FILTER test_sources EXCLUDE REGEX "_win\\.cpp$")
+endif()
 add_executable(qtx_engine_tests main.cpp ${test_sources})
 target_include_directories(qtx_engine_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(qtx_engine_tests PRIVATE qtx_engine)

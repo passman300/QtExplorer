@@ -3,6 +3,13 @@
 #include "core/os.h"
 #include "core/utf.h"
 
+#ifdef _WIN32
+#include <windows.h>
+
+#include <io.h>
+#include <winioctl.h>
+#endif
+
 #include <atomic>
 #include <cstdio>
 #include <filesystem>
@@ -76,6 +83,11 @@ bool makeTree(const std::string &dir, uint64_t folders, uint64_t filesEach)
             }
             // Sparse, so that sizes vary without writing gigabytes.
             if (const auto size = static_cast<long>(names.number(5000000)); size > 0) {
+#ifdef _WIN32 // NTFS would fill the gap with real zeros
+                DWORD none = 0;
+                DeviceIoControl(reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(f))), FSCTL_SET_SPARSE, nullptr, 0,
+                                nullptr, 0, &none, nullptr);
+#endif
                 std::fseek(f, size - 1, SEEK_SET);
                 std::fputc(0, f);
             }

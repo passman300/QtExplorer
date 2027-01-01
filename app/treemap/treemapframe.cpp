@@ -10,6 +10,7 @@
 #include "preview/format.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace treemap {

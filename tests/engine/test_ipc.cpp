@@ -6,6 +6,12 @@
 #include "core/utf.h"
 #include "ntfs/mftrecord.h"
 
+#include <array>
+#include <atomic>
+#include <mutex>
+#include <span>
+#include <thread>
+
 #ifdef _WIN32
 #include "ipc/pipe_win.h"
 
@@ -581,7 +587,7 @@ std::string helperPath()
     wchar_t path[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, path, MAX_PATH);
     const std::string exe = normalizePath(toWtf8(reinterpret_cast<const char16_t *>(path)));
-    return joinPath(joinPath(parentPath(parentPath(parentPath(exe))), "helper"), "qtx_idxhelper.exe");
+    return joinPath(joinPath(parentPath(parentPath(parentPath(exe))), "app"), "qtx_idxhelper.exe");
 }
 
 } // namespace
@@ -609,7 +615,7 @@ TEST(ipc, the_real_helper_answers)
     else
         return test::skip("no helper at " + path);
     if (!GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version"))
-        return test::skip("would show a UAC prompt");
+        return test::skip("real Windows: real_win.the_helper_scans_the_drive does more");
 
     const auto launcher = makeHelperLauncher(path);
     CHECK_EQ(launcher->driveLetter("C:\\windows"), char(0));

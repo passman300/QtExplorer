@@ -2,6 +2,8 @@
 
 #include "treemap/treemapview.h"
 
+#include <array>
+
 // "Colour by" with its four choices, and what the colours mean.
 class TreemapLegend : public QWidget {
     Q_OBJECT

@@ -34,6 +34,6 @@ if(WIN32)
     get_filename_component(qt_bin ${qmake_path} DIRECTORY)
     install(CODE "
         file(GLOB programs \"\${CMAKE_INSTALL_PREFIX}/bin/QtExplorer.exe\" \"\${CMAKE_INSTALL_PREFIX}/bin/*qtxmedia.dll\")
-        execute_process(COMMAND \"${qt_bin}/windeployqt.exe\" --release --no-translations \${programs}
+        execute_process(COMMAND \"${qt_bin}/windeployqt.exe\" --release --no-translations --no-compiler-runtime \${programs}
                         COMMAND_ERROR_IS_FATAL ANY)")
 endif()

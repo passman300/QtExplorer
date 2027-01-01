@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <thread>
 
@@ -42,6 +43,15 @@ void skip(const std::string &why)
 {
     ++skipped;
     std::printf("  skipped: %s\n", why.c_str());
+}
+
+bool realWindows()
+{
+#ifdef _WIN32
+    return std::getenv("QTX_REAL_WINDOWS") != nullptr;
+#else
+    return false;
+#endif
 }
 
 TempDir::TempDir()

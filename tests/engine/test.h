@@ -26,6 +26,9 @@ struct Abort {};
 
 void fail(const char *file, int line, const std::string &what);
 void skip(const std::string &why);
+// Set by the CI workflow: a real NTFS volume and, for the MFT, an elevated token are there.
+// Tests that need them fail then instead of being skipped.
+bool realWindows();
 
 template <typename T>
 void show(std::ostream &out, const T &v)

@@ -4,6 +4,7 @@
 #include "core/utf.h"
 
 #include <algorithm>
+#include <unordered_map>
 #include <utility>
 
 #include <windows.h>

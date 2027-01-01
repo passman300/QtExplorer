@@ -13,6 +13,7 @@ target_compile_definitions(qtx_idxhelper PRIVATE
 target_link_libraries(qtx_idxhelper PRIVATE advapi32 shell32 user32 Threads::Threads)
 set_target_properties(qtx_idxhelper PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 if(MSVC)
+    target_compile_definitions(qtx_idxhelper PRIVATE _CRT_SECURE_NO_WARNINGS)
     # The manifest comes from helper.rc. Even the imports come from System32 only.
     target_link_options(qtx_idxhelper PRIVATE /MANIFEST:NO /DEPENDENTLOADFLAG:0x800 /GUARD:CF)
     target_compile_options(qtx_idxhelper PRIVATE /guard:cf)

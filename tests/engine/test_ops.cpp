@@ -865,3 +865,176 @@ TEST(ops, what_appears_in_a_source_during_a_move_is_kept)
 }
 
 #endif // !_WIN32
+
+#ifdef _WIN32
+
+// IFileOperation itself, which wine only has as a stub: see test::realWindows().
+namespace {
+
+bool onRealWindows()
+{
+    if (!test::realWindows())
+        test::skip("QTX_REAL_WINDOWS is not set");
+    return test::realWindows();
+}
+
+// The item of ours in the Recycle Bin, and the record beside it that says where it was.
+void purge(const std::string &binned)
+{
+    const std::string key = foldCase(binned), name = ops::baseName(binned);
+    if (key.find("\\$recycle.bin\\") == std::string::npos || !name.starts_with("$R"))
+        return test::fail(__FILE__, __LINE__, "not a path in the bin: " + binned);
+    test::removeTree(binned);
+    removeFile(joinPath(parentPath(binned), "$I" + name.substr(2)));
+}
+
+} // namespace
+
+TEST(ops, real_recycle)
+{
+    if (!onRealWindows())
+        return;
+    Rig t;
+    writeFile(t.dir / "\u5199\u771f \u00dc.txt", "picture");
+    writeFile(joinPath(t.dir.dir("folder/sub"), "a"), "inside");
+    writeFile(t.dir / "readonly", "ro");
+    SetFileAttributesW(widePath(t.dir / "readonly").c_str(), FILE_ATTRIBUTE_READONLY);
+    writeFile(t.dir / "stay", "s");
+    const OpResult r = t.run(request(OpKind::Recycle, {t.dir / "\u5199\u771f \u00dc.txt", t.dir / "folder", t.dir / "readonly", t.dir / "gone"}));
+    REQUIRE(r.items.size() == 4);
+    CHECK_EQ(r.problemCount, 1u);
+    CHECK_EQ(r.items[3].why, Why::NotFound);
+    CHECK_EQ(tree(t.dir.path()).size(), 1u); // "stay"
+    for (size_t i = 0; i < 3; ++i) {
+        CHECK_EQ(r.items[i].why, Why::None);
+        std::printf("  in the bin: %s\n", r.items[i].to.c_str());
+    }
+    // It is in the bin, not gone.
+    CHECK_EQ(readFile(r.items[0].to), "picture");
+    CHECK_EQ(readFile(joinPath(r.items[1].to, "sub\\a")), "inside");
+    CHECK_EQ(readFile(r.items[2].to), "ro");
+    CHECK(!t.ops.canUndo());
+    SetFileAttributesW(widePath(r.items[2].to).c_str(), FILE_ATTRIBUTE_NORMAL);
+    for (size_t i = 0; i < 3; ++i)
+        purge(r.items[i].to);
+}
+
+TEST(ops, real_progress_and_folder_case)
+{
+    if (!onRealWindows())
+        return;
+    Rig t;
+    writeFile(joinPath(t.dir.dir("\u00e4rger/sub"), "a.txt"), "hello");
+    const OpResult r = t.run(request(OpKind::Copy, {t.dir / "\u00e4rger"}, t.dir.dir("dst")));
+    CHECK_EQ(r.done, 3u); // everything inside is reported
+    // Only the case of a folder's name changes, beyond ASCII.
+    CHECK(t.run(renameTo(t.dir / "\u00e4rger", "\u00c4RGER")).status);
+    CHECK_EQ(tree(t.dir.path()).count("\u00c4RGER"), 1u);
+    CHECK_EQ(readFile(t.dir / "\u00c4RGER/sub/a.txt"), "hello");
+    CHECK(t.undo().status);
+    CHECK_EQ(tree(t.dir.path()).count("\u00e4rger"), 1u);
+}
+
+TEST(ops, real_cancel_midway)
+{
+    if (!onRealWindows())
+        return;
+    for (const OpKind kind : {OpKind::Copy, OpKind::DeleteForever}) {
+        Rig t;
+        t.dir.dir("src");
+        constexpr int kFiles = 1500;
+        for (int i = 0; i < kFiles; ++i)
+            writeFile(t.dir / ("src/" + std::to_string(i)), std::string(40000, char('a' + i % 26)));
+        const auto before = tree(t.dir / "src");
+        const std::string dst = t.dir.dir("dst");
+        bool done = false;
+        OpResult r;
+        CancelToken token;
+        token = t.ops.start(request(kind, {t.dir / "src"}, kind == OpKind::Copy ? dst : std::string()),
+                            [&](OpProgress p) {
+                                if (p.done > 20)
+                                    token.cancel();
+                            },
+                            [&](OpResult x) { r = std::move(x); done = true; });
+        t.ui.wait(done);
+        const auto copied = tree(dst + "/src"), left = tree(t.dir / "src");
+        std::printf("  cancelled with %zu of %d files copied, %zu left in the source\n", copied.size(), kFiles, left.size());
+        CHECK(r.aborted);
+        CHECK_EQ(why(r), Why::Cancelled);
+        CHECK_EQ(r.problemCount, 0u);
+        if (kind == OpKind::Copy) {
+            CHECK(copied.size() < size_t(kFiles));
+            CHECK(left == before);
+            for (const auto &[name, content] : copied)
+                CHECK_EQ(content, before.at(name)); // no half files under a final name
+            if (t.ops.canUndo())
+                CHECK(t.undo().status);
+            CHECK(!exists(dst + "/src"));
+        } else {
+            CHECK(!left.empty());
+        }
+    }
+}
+
+TEST(ops, real_locked_files_and_links)
+{
+    if (!onRealWindows())
+        return;
+    Rig t;
+    const std::string dst = t.dir.dir("dst");
+    // Another program has it open and shares nothing.
+    writeFile(t.dir / "open", "mine");
+    const HANDLE h = CreateFileW(widePath(t.dir / "open").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(h != INVALID_HANDLE_VALUE);
+    for (const OpKind kind : {OpKind::Copy, OpKind::Move, OpKind::DeleteForever, OpKind::Recycle})
+        CHECK_EQ(why(t.run(request(kind, {t.dir / "open"}, kind <= OpKind::Move ? dst : std::string()))), Why::InUse);
+    CHECK_EQ(why(t.run(renameTo(t.dir / "open", "other"))), Why::InUse);
+    CloseHandle(h);
+    CHECK_EQ(readFile(t.dir / "open"), "mine");
+    CHECK(tree(dst).empty());
+
+    // Deleting a folder that holds a link must never reach through it.
+    writeFile(joinPath(t.dir.dir("target"), "precious"), "p");
+    t.dir.dir("holder");
+    CHECK(CreateSymbolicLinkW(widePath(t.dir / "holder/link").c_str(), widePath(t.dir / "target").c_str(),
+                              SYMBOLIC_LINK_FLAG_DIRECTORY));
+    CHECK(t.run(request(OpKind::DeleteForever, {t.dir / "holder"})).status);
+    CHECK(!exists(t.dir / "holder"));
+    CHECK_EQ(readFile(t.dir / "target/precious"), "p");
+
+    // Read-only is a mark on the file, not a lock: replacing was the user's choice.
+    writeFile(t.dir / "f", "new");
+    writeFile(dst + "/f", "old");
+    SetFileAttributesW(widePath(dst + "/f").c_str(), FILE_ATTRIBUTE_READONLY);
+    CHECK(t.run(request(OpKind::Copy, {t.dir / "f"}, dst, {{t.dir / "f", Policy::Replace}})).status);
+    CHECK_EQ(readFile(dst + "/f"), "new");
+}
+
+// Longer than MAX_PATH. Either it works or it is refused with a reason; nothing gets lost.
+TEST(ops, real_long_paths)
+{
+    if (!onRealWindows())
+        return;
+    Rig t;
+    std::string deep = "deep";
+    for (int i = 0; i < 6; ++i)
+        deep += "/" + std::string(50, char('a' + i));
+    const std::string file = joinPath(t.dir.dir(deep), "f.txt");
+    writeFile(file, "far down");
+    const std::string dst = t.dir.dir("dst");
+    OpResult r = t.run(request(OpKind::Copy, {file}, dst));
+    std::printf("  copy out of %zu characters: why %d os %u\n", file.size(), int(why(r)), r.status.os);
+    CHECK_EQ(why(r), Why::None);
+    CHECK_EQ(readFile(dst + "/f.txt"), "far down");
+    r = t.run(request(OpKind::Copy, {t.dir / "deep"}, dst));
+    std::printf("  copy of the whole tree: why %d, %llu problems\n", int(why(r)), (unsigned long long)r.problemCount);
+    CHECK(tree(dst + "/deep") == tree(t.dir / "deep"));
+    r = t.run(renameTo(file, "g.txt"));
+    std::printf("  rename: why %d\n", int(why(r)));
+    CHECK_EQ(readFile(joinPath(parentPath(file), "g.txt")), "far down");
+    r = t.run(request(OpKind::DeleteForever, {t.dir / "deep"}));
+    std::printf("  delete: why %d\n", int(why(r)));
+    CHECK(!exists(t.dir / "deep"));
+}
+
+#endif // _WIN32
