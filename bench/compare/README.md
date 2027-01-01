@@ -67,7 +67,8 @@ Before each comparison the tool measures a window of its own that paints at time
 - **File Explorer has a head start.** It is part of the desktop and always runs, so its "start" only opens a window. The test "already open" is the fairest one against it. Its memory and processor time are only the increase, and include what the desktop did meanwhile.
 - **Arke, Rusty Files and Glint can stay in the background** after closing and then open faster. Here they are ended after each run, so the starts are real program starts. "Already open" shows the other side.
 - **Restored tabs count.** An app that opens its last tabs again does more work. Set this alike in all of them.
-- **Windows have different sizes.** Each app uses the size it remembers, and a larger window draws more. The report lists the sizes; make them alike by hand for a strict comparison.
+- **Window sizes are made alike**, as far as an app remembers a size, and set back at the end. The first run still has the old size. The report lists the sizes.
+- **"Finished" can hang on a detail**, such as a scroll bar that fades out a second later. If so, the report says how small the last change was. Look at "files visible" too.
 - **Settings differ**: details or icons, previews, sizes of folders, hidden files. The pictures in the report show what was on the screen.
 - **Folders are new and in Windows' cache.** Old folders on a full disk take longer in every app. An app that indexes the drive may not have these folders in its index yet.
 - **Defender** reads new files and programs that it does not know. It can slow down a new or unsigned program more than a known one.
@@ -83,5 +84,6 @@ Before each comparison the tool measures a window of its own that paints at time
 - It closes only windows that it opened and ends only programs that it started. It never ends `explorer.exe`.
 - The copy test uses the clipboard. Text in it comes back afterwards, anything else is lost.
 - `--delete` uses the real Recycle Bin. Afterwards the tool removes from it exactly the files that came from its own folder.
+- Each app is opened once before and once after the comparison to change its window size and to set it back.
 - Each app may remember the test folders in its history or its last tabs.
 - Screenshots show the app's sidebar, so look at them before you share a report, or use `--no-pictures`.

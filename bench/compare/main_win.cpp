@@ -282,6 +282,45 @@ public:
         return {};
     }
 
+    // Gives the window of every app one size, which they remember. `back` gives the old one
+    // again. Without this, a small window would win.
+    void resize(const App &app, const std::string &path, bool back)
+    {
+        if (back && !oldSizes_.contains(app.id))
+            return;
+        Session session(app, path);
+        int64_t began = 0;
+        std::string problem;
+        if (!session.start(empty, began, problem))
+            return;
+        HWND w = nullptr;
+        for (int i = 0; i < 200 && !(w = session.window()); ++i)
+            Sleep(50);
+        if (!w)
+            return;
+        Sleep(1500);
+        if (back) {
+            SetWindowPlacement(w, &oldSizes_[app.id]);
+        } else {
+            WINDOWPLACEMENT old{};
+            old.length = sizeof old;
+            if (GetWindowPlacement(w, &old))
+                oldSizes_[app.id] = old;
+            ShowWindow(w, SW_SHOWNORMAL);
+            Sleep(400); // until the window has stopped moving
+            RECT area{}, all{};
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0);
+            const LONG dpi = LONG(GetDpiForSystem());
+            const LONG width = std::min(1200 * dpi / 96, area.right - area.left - 40), height = std::min(800 * dpi / 96, area.bottom - area.top - 40);
+            GetWindowRect(w, &all);
+            const RECT seen = frameOf(w); // the rest is an invisible border
+            SetWindowPos(w, nullptr, area.left + 20 - (seen.left - all.left), area.top + 20 - (seen.top - all.top),
+                         width + (seen.left - all.left) + (all.right - seen.right), height + (seen.top - all.top) + (all.bottom - seen.bottom),
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        Sleep(1000);
+    }
+
     Run run(const App &app, const std::string &path, const Step &step, size_t index)
     {
         Run out{step.app, step.test, step.round, {}, {}, {}};
@@ -326,6 +365,12 @@ private:
         if (w.stillBusy)
             out.note += std::string(out.note.empty() ? "" : "; ") + "went on computing without a visible change";
         out.values["settled"] = w.settled;
+        // How much of the window the last change touched. Not a result, but it tells whether
+        // the app was finished long before in all but a detail.
+        for (const Frame &f : w.frames) {
+            if (f.ms == w.settled)
+                out.values["lastPart"] = 100.0 * f.changed / std::max(1, w.last.width * w.last.height);
+        }
         if (out.test != "running")
             out.values["window"] = w.window;
         if (out.test == "large") {
@@ -438,8 +483,11 @@ private:
         if (out.problem.empty() && copy && !sameContent(folder))
             out.problem = "a copied file had other content";
         session.close();
-        if (!copy)
-            emptyBinOf(data_.root());
+        if (!copy) {
+            const int binned = emptyBinOf(data_.root());
+            if (out.problem.empty() && binned < o_.remove)
+                out.note = "only " + std::to_string(binned) + " files were in the Recycle Bin";
+        }
         std::error_code error;
         fs::remove_all(wide(folder), error);
     }
@@ -473,6 +521,7 @@ private:
     const Options &o_;
     Data &data_;
     int made_ = 0;
+    std::map<std::string, WINDOWPLACEMENT> oldSizes_;
 };
 
 // ---- checking the measure ----
@@ -771,18 +820,25 @@ int compareAll(const std::vector<std::string> &args)
         int round = -1;
         for (const Step &s : plan) {
             if (round == -1 && s.round > 0) { // after the first starts, which must stay the first
-                for (const std::string &id : ids) {
+                const auto learn = [&](const std::string &id) {
                     std::string problem = bench.learnEmpty(byId(id), paths[id]);
                     if (!problem.empty())
                         problem = bench.learnEmpty(byId(id), paths[id]);
                     if (!problem.empty())
                         std::printf("%s with an empty folder: %s\n", id.c_str(), problem.c_str());
-                }
+                };
+                std::ranges::for_each(ids, learn);
                 for (const auto &[id, w] : bench.waiting) {
                     if (const auto look = bench.emptyLooks.find(id); look != bench.emptyLooks.end())
                         Bench::content(report.runs[w.run], w.frames, look->second);
                 }
                 bench.waiting.clear();
+                bench.emptyLooks.clear();
+                for (const std::string &id : ids) {
+                    stopIfAsked();
+                    bench.resize(byId(id), paths[id], false);
+                }
+                std::ranges::for_each(ids, learn);
                 round = s.round;
             }
             Run r = bench.run(byId(s.app), paths[s.app], s, report.runs.size());
@@ -797,6 +853,10 @@ int compareAll(const std::vector<std::string> &args)
         stopped = true;
         std::printf("Stopped. The report holds what was measured until then.\n");
     }
+    std::printf("Giving the windows their old sizes again...\n");
+    std::fflush(stdout);
+    for (const std::string &id : ids)
+        bench.resize(byId(id), paths[id], true);
 
     const auto text = [](int v) { return std::to_string(v) + " files"; };
     report.titles = {{"small", text(o.small)}, {"medium", text(o.medium)}, {"large", text(o.large)}, {"running", text(o.medium)}, {"copy", text(o.copy)}, {"delete", text(o.remove)}};
@@ -815,14 +875,30 @@ int compareAll(const std::vector<std::string> &args)
     std::string sizes;
     for (const auto &[id, size] : bench.windowSizes)
         sizes += (sizes.empty() ? "" : ", ") + byId(id).name + " " + size;
-    d.push_back("Each app used the window size and the settings it remembers, and a larger window has more to draw: " + sizes + ".");
+    d.push_back("The windows had these sizes in the repeated runs, and a larger one has more to draw: " + sizes + ". The first run had the size from before. Each app kept its own settings.");
     d.push_back("File Explorer is part of the running desktop, so the tests that start a program compare a start with merely opening a window. Look at the test with the app already open, too. Apps that can stay beside the clock open faster then than these starts say.");
     d.push_back("Apps that open the tabs of the last time again do that work in these starts. Turn it off in all of them, or in none.");
     d.push_back("An app counts as finished after its last visible change. A change smaller than a blinking cursor is not seen.");
     d.push_back("Copying counts as done when Windows lists every file with its full size. What is still in the cache then reaches the disk later, for every app.");
     d.push_back("The test files are new and in Windows' cache. Folders that were not opened for long take longer in every app.");
     for (const Report::Entry &a : report.apps) {
-        int unsure = 0;
+        int unsure = 0, unbinned = 0;
+        std::vector<double> late, part;
+        for (const Run &r : report.runs) {
+            if (r.app == a.id && r.problem.empty() && r.round > 0 && r.values.contains("content") && r.values.contains("lastPart")) {
+                late.push_back(r.values.at("settled") - r.values.at("content"));
+                part.push_back(r.values.at("lastPart"));
+            }
+            unbinned += r.app == a.id && r.note.find("in the Recycle Bin") != std::string::npos;
+        }
+        if (median(late) > 200 && median(part) < 5) {
+            char line[300];
+            std::snprintf(line, sizeof line, "%s drew its files and %.0f ms later changed another %.1f %% of its window. Its times until finished come from that small change.",
+                          a.name.c_str(), median(late), median(part));
+            d.push_back(line);
+        }
+        if (unbinned)
+            d.push_back(a.name + " did not move all deleted files to the Recycle Bin. Deleting for good is less work.");
         for (const Run &r : report.runs)
             unsure += r.app == a.id && r.note.find("could not be confirmed") != std::string::npos;
         if (unsure)

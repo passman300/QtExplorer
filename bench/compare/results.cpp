@@ -223,6 +223,10 @@ std::string asText(const Report &r)
         if (!a.state.empty())
             out += "\n" + a.name + " was not measured: " + a.state + "\n";
     }
+    if (!r.doubts.empty())
+        out += "\nWhat to keep in mind:\n";
+    for (const std::string &d : r.doubts)
+        out += "- " + d + "\n";
     return out;
 }
 
