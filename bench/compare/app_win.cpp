@@ -1,5 +1,7 @@
 #include "win.h"
 
+#include <ole2.h> // the others need it, and WIN32_LEAN_AND_MEAN leaves it out
+
 #include <bcrypt.h>
 #include <dwmapi.h>
 #include <psapi.h>
