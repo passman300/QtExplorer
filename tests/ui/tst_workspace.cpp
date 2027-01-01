@@ -54,6 +54,8 @@ class TestWorkspace : public QObject {
     void select(const QString &name)
     {
         QTRY_VERIFY2(shows(name), qPrintable(name));
+        window().activateWindow(); // without a window manager, nothing does it after a dialog
+        QTRY_COMPARE(QApplication::activeWindow(), static_cast<QWidget *>(&window()));
         window().view().setFocus();
         window().view().setCurrent(window().view().indexOfName(name));
         QTRY_COMPARE(window().selectionCount(), 1);

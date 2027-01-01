@@ -17,17 +17,27 @@
 
 namespace bench {
 
-namespace {
-
 #ifdef _WIN32
-constexpr char kHelper[] = "qtx_uibench.exe";
-
 std::string ownPath()
 {
     wchar_t path[32768];
     const DWORD n = GetModuleFileNameW(nullptr, path, 32768);
     return qtx::toWtf8({reinterpret_cast<const char16_t *>(path), n});
 }
+#else
+std::string ownPath()
+{
+    char path[4096];
+    const ssize_t n = readlink("/proc/self/exe", path, sizeof path);
+    return n > 0 ? std::string(path, static_cast<size_t>(n)) : std::string();
+}
+#endif
+
+namespace {
+
+#ifdef _WIN32
+constexpr char kHelper[] = "qtx_uibench.exe";
+
 std::string quoted(const std::string &text) { return '"' + text + '"'; } // no name contains a quote
 std::FILE *openPipe(const std::string &command)
 {
@@ -38,12 +48,6 @@ int closePipe(std::FILE *pipe) { return _pclose(pipe); }
 #else
 constexpr char kHelper[] = "qtx_uibench";
 
-std::string ownPath()
-{
-    char path[4096];
-    const ssize_t n = readlink("/proc/self/exe", path, sizeof path);
-    return n > 0 ? std::string(path, static_cast<size_t>(n)) : std::string();
-}
 std::string quoted(const std::string &text)
 {
     std::string out = "'";

@@ -3,6 +3,10 @@
 #include "core/jobs.h"
 #include "core/os.h"
 #include "dataset.h"
+#ifdef _WIN32
+#include "ipc/mftclient.h"
+#include "ui_cases.h"
+#endif
 #include "index/search.h"
 #include "index/walk.h"
 #include "listing/dirview.h"
@@ -208,5 +212,41 @@ bool cacheCase(const Options &o, Report &report)
                {static_cast<double>(loaded->memoryBytes()) / 1e6}, 90, Judge::Median, "MB");
     return true;
 }
+
+#ifdef _WIN32
+// Once only, because every run asks the user. The time includes their answer, so the rate is
+// given from the first entry on as well.
+bool mftCase(const Options &o, Report &report)
+{
+    // Beside this program once installed, otherwise where the build puts it for the app.
+    const std::string here = qtx::parentPath(ownPath());
+    std::string helper = qtx::joinPath(here, "qtx_idxhelper.exe");
+    if (std::FILE *found = qtx::openFile(helper, "rb"))
+        std::fclose(found);
+    else
+        helper = qtx::joinPath(qtx::joinPath(qtx::parentPath(here), "app"), "qtx_idxhelper.exe");
+    const auto launcher = qtx::makeHelperLauncher(helper);
+    if (o.path.empty() || !launcher || !launcher->driveLetter(o.path)) {
+        std::fprintf(stderr, "qtx_bench: mft needs a local NTFS drive, such as C:\\\n");
+        return false;
+    }
+    const Timer timer;
+    double first = 0;
+    const qtx::MftScanResult result = qtx::scanWithHelper(*launcher, {.root = o.path}, {}, [&](uint64_t) {
+        if (first == 0)
+            first = timer.ms();
+    });
+    const double total = timer.ms();
+    if (!result.index) {
+        std::fprintf(stderr, "qtx_bench: the scan failed, error %d, system code %u\n", int(result.status.err), unsigned(result.status.os));
+        return false;
+    }
+    report.add("mft: with the permission prompt", {total});
+    report.add("mft: from the first entries", {total - first});
+    report.add("mft: records", {double(result.records)}, 0, Judge::None, "");
+    report.add("mft: entries", {double(result.entries)}, 0, Judge::None, "");
+    return true;
+}
+#endif
 
 } // namespace bench

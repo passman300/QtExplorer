@@ -1,6 +1,8 @@
 // Measures what needs Qt. Started by qtx_bench; prints one sample per line.
-//   paint DIR   frames while scrolling a 1200 x 800 view: "<case> <ms>"
+//   paint DIR   frames while scrolling a 1200 x 800 window with every module: "<case> <ms>"
 //   start DIR   the application itself: "painted" once the folder is on screen
+#include "core/os.h"
+#include "integration/workspace.h"
 #include "shell/application.h"
 #include "shell/folderpage.h"
 #include "shell/mainwindow.h"
@@ -21,15 +23,23 @@ namespace {
 
 int paint(QApplication &app, const QString &path)
 {
+    QApplication::setApplicationName(QStringLiteral("qtx_uibench"));
     Theme::install(app);
-    qtx::ListingPtr listing;
-    qtx::listDirectory(toNative(path), {}, [&](qtx::ListEvent e) { listing = std::move(e.listing); });
-    if (!listing || listing->entries.empty())
-        return 1;
-    const FolderSnapshot snapshot = makeSnapshot(listing, {}, nullptr, nullptr, false, {});
-
-    FileView view;
-    view.show();
+    AppContext context({.cacheDir = {}, .autoIndex = false, .persist = false});
+    MainWindow::extend = &Workspace::attach;
+    MainWindow window(context);
+    window.setAttribute(Qt::WA_DeleteOnClose, false);
+    window.resize(1200, 800);
+    window.openPath(toQString(qtx::normalizePath(toNative(path))));
+    window.show();
+    QElapsedTimer waiting;
+    waiting.start();
+    while (!window.view().snapshot().view || !window.view().snapshot().view->listing->complete) {
+        if (waiting.elapsed() > 30000)
+            return 1;
+        app.processEvents(QEventLoop::WaitForMoreEvents, 50);
+    }
+    FileView &view = window.view();
     const struct {
         const char *name;
         FileView::Mode mode;
@@ -38,10 +48,10 @@ int paint(QApplication &app, const QString &path)
                   {"grid-scroll", FileView::Mode::GridMedium, 78}, {"grid-page", FileView::Mode::GridMedium, 0}};
     for (const auto &c : kCases) {
         view.setMode(c.mode);
-        view.resize(1200, 800);
-        view.showFolder(snapshot, true);
-        app.processEvents();
         QScrollBar *bar = view.verticalScrollBar();
+        bar->setValue(0);
+        for (int i = 0; i < 20; ++i) // what the change started, such as thumbnails
+            app.processEvents(QEventLoop::AllEvents, 5);
         for (int frame = 0; frame < 300; ++frame) {
             const int step = c.step ? c.step : bar->pageStep();
             QElapsedTimer timer;

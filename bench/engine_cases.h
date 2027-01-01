@@ -20,5 +20,8 @@ bool scanCase(const Options &, Report &);
 bool searchCase(const Options &, Report &);
 bool applyCase(const Options &, Report &);
 bool cacheCase(const Options &, Report &);
+#ifdef _WIN32
+bool mftCase(const Options &, Report &); // a real drive; shows the permission prompt
+#endif
 
 } // namespace bench
