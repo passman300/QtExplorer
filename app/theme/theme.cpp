@@ -1,12 +1,13 @@
 #include "theme/theme.h"
 
+#include "theme/style.h"
+
 #include <QApplication>
 #include <QEvent>
 #include <QFontMetrics>
 #include <QGuiApplication>
 #include <QHash>
 #include <QPalette>
-#include <QStyleFactory>
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
 #include <QStyleHints>
 #endif
@@ -78,7 +79,7 @@ Theme &Theme::instance()
 void Theme::install(QApplication &app)
 {
     g_systemPalette = app.palette();
-    QApplication::setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    QApplication::setStyle(createLedgerStyle());
     Theme &t = instance();
     t.refresh();
     app.installEventFilter(&t);
