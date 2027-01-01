@@ -1,5 +1,6 @@
 #include "images/imagedecode.h"
 #include "images/imagestore.h"
+#include "preview/previewloader.h"
 #include "theme/icons.h"
 #include "images/safefile.h"
 #include "core/types.h"
@@ -14,6 +15,10 @@
 
 #ifdef Q_OS_UNIX
 #include <sys/stat.h>
+#endif
+#ifdef Q_OS_LINUX
+#include <sys/inotify.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -68,6 +73,49 @@ QByteArray hugePng(quint32 w, quint32 h) // only its header is real
     return png;
 }
 
+quint32 crc32(const QByteArray &data)
+{
+    quint32 crc = 0xFFFFFFFFu;
+    for (const char c : data) {
+        crc ^= uchar(c);
+        for (int k = 0; k < 8; ++k)
+            crc = crc >> 1 ^ (crc & 1 ? 0xEDB88320u : 0);
+    }
+    return ~crc;
+}
+
+QByteArray gzip(const QByteArray &data, int level = -1)
+{
+    const QByteArray zlib = qCompress(data, level); // 4 bytes of size, 2 of header, 4 of checksum
+    QByteArray out = QByteArray::fromHex("1f8b0800000000000003") + zlib.mid(6, zlib.size() - 10) + QByteArray(8, 0);
+    qToLittleEndian(crc32(data), out.data() + out.size() - 8);
+    qToLittleEndian(quint32(data.size()), out.data() + out.size() - 4);
+    return out;
+}
+
+// Notices that anyone opens a file. Where the system cannot tell, the pixels have to.
+class OpenWatch {
+public:
+#ifdef Q_OS_LINUX
+    explicit OpenWatch(const QString &path) : fd_(::inotify_init1(IN_NONBLOCK))
+    {
+        ::inotify_add_watch(fd_, QFile::encodeName(path).constData(), IN_OPEN);
+    }
+    ~OpenWatch() { ::close(fd_); }
+    bool opened()
+    {
+        char events[4096];
+        return ::read(fd_, events, sizeof(events)) > 0;
+    }
+
+private:
+    int fd_;
+#else
+    explicit OpenWatch(const QString &) {}
+    bool opened() { return false; }
+#endif
+};
+
 DecodedImage decode(QByteArray bytes, QSize box)
 {
     QBuffer buffer(&bytes);
@@ -80,6 +128,7 @@ DecodedImage decode(QByteArray bytes, QSize box)
 class TestImages : public QObject {
     Q_OBJECT
     QTemporaryDir dir_;
+    QByteArray nested_;
 
     QString write(const QString &name, const QByteArray &bytes)
     {
@@ -110,6 +159,104 @@ private Q_SLOTS:
         QCOMPARE(svg.image.pixelColor(20, 40), QColor(Qt::green));
     }
 
+    void svgOpensNothing_data()
+    {
+        QTest::addColumn<QString>("body");
+        QTest::addColumn<QString>("prolog");
+        const auto add = [](const char *name, const char *body, const char *prolog = "") {
+            QTest::newRow(name) << QString::fromLatin1(body) << QString::fromLatin1(prolog);
+        };
+        add("image", "<image width='10' height='10' xlink:href='%1'/>");
+        add("image, plain href", "<image width='10' height='10' href='%1'/>");
+        add("image, other prefix", "<image xmlns:z='http://www.w3.org/1999/xlink' width='10' height='10' z:href='%1'/>");
+        add("image, url", "<image width='10' height='10' xlink:href='file://%1'/>");
+        add("image, parent path", "<image width='10' height='10' xlink:href='./%1'/>");
+        add("image, spaces", "<image width='10' height='10' xlink:href=' %1 '/>");
+        add("image, named data", "<image width='10' height='10' xlink:href='data:x,base64/../../../../../../../../..%1'/>");
+        add("use", "<use xlink:href='%1#a'/>");
+        add("css url", "<rect width='10' height='10' style='fill:url(%1#a)'/>");
+        add("css attribute", "<rect width='10' height='10' fill='url(%1)'/>");
+        add("css sheet", "<style>@import url(%1); rect { fill: url('%1') }</style><rect width='10' height='10'/>");
+        add("css escape", "<style>rect { fill: u\\72l(%1) }</style><rect width='10' height='10'/>");
+        add("font", "<defs><font><font-face><font-face-src><font-face-uri xlink:href='%1'/></font-face-src></font-face></font></defs>");
+        add("stylesheet", "", "<?xml-stylesheet type='text/css' href='%1'?>");
+        add("entity", "<text>&e;</text>", "<!DOCTYPE svg [<!ENTITY e SYSTEM '%1'>]>");
+        add("dtd", "", "<!DOCTYPE svg SYSTEM '%1'>");
+        add("entity in href", "<image width='10' height='10' xlink:href='&e;'/>", "<!DOCTYPE svg [<!ENTITY e '%1'>]>");
+        const QByteArray nested = "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='10'"
+                                  " height='10'><image width='10' height='10' xlink:href='CANARY'/></svg>";
+        add("svg inside data", "<image width='10' height='10' xlink:href='data:image/png;base64,NESTED'/>");
+        nested_ = nested;
+    }
+    void svgOpensNothing()
+    {
+        QFETCH(QString, body);
+        QFETCH(QString, prolog);
+        const QString canary = write(QStringLiteral("canary.png"), encoded(picture({10, 10}, Qt::green, Qt::green), "PNG"));
+        QString text = prolog + QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink'"
+                                               " width='10' height='10'>") + body + QStringLiteral("</svg>");
+        text.replace(QLatin1String("%1"), canary);
+        text.replace(QLatin1String("NESTED"), QString::fromLatin1(QByteArray(nested_).replace("CANARY", canary.toUtf8()).toBase64()));
+        const QByteArray svg = text.toUtf8();
+        const QString files[] = {write(QStringLiteral("a.svg"), svg), write(QStringLiteral("a.svgz"), gzip(svg)),
+                                 write(QStringLiteral("a.gif"), svg), write(QStringLiteral("a.png"), gzip(svg))};
+        OpenWatch watch(canary);
+        for (const QString &file : files) {
+            const auto green = [&file](const QImage &image) {
+                for (int y = 0; y < image.height(); ++y)
+                    for (int x = 0; x < image.width(); ++x)
+                        if (image.pixelColor(x, y) == QColor(Qt::green))
+                            return qWarning("%s", qPrintable(file)), true;
+                return false;
+            };
+            const auto opened = SafeFile::open(file, {});
+            QVERIFY(!green(decodeImage(*opened, {20, 20}, {}).image));
+            QVERIFY2(!watch.opened(), qPrintable(QStringLiteral("thumbnail of ") + file));
+            const PreviewContent shown = loadPreview({file, 0, {20, 20}, {}}, {});
+            QVERIFY(!green(shown.image));
+            QVERIFY2(!watch.opened(), qPrintable(QStringLiteral("preview of ") + file));
+        }
+    }
+    void svgKeepsWhatIsInside()
+    {
+        const QByteArray png = encoded(picture({4, 4}, Qt::red, Qt::red), "PNG").toBase64();
+        const QByteArray svg = "<?xml version='1.0'?><!DOCTYPE svg [<!ENTITY ns 'http://www.w3.org/2000/svg'><!ENTITY w '10'>]>"
+            "<svg xmlns='&ns;' xmlns:xlink='http://www.w3.org/1999/xlink' width='40' height='10'>"
+            "<style>.a { fill: #0000ff }</style><defs><rect id='r' width='&w;' height='10' class='a'/>"
+            "<linearGradient id='g'><stop offset='0' stop-color='lime'/><stop offset='1' stop-color='lime'/></linearGradient></defs>"
+            "<use xlink:href='#r'/><rect x='10' width='10' height='10' fill='url(#g)'/>"
+            "<image x='20' width='10' height='10' xlink:href='data:image/png;base64," + png + "'/></svg>";
+        for (const QByteArray &bytes : {svg, gzip(svg), gzip(svg, 0), gzip(svg, 9)}) {
+            const DecodedImage d = decode(bytes, {40, 10});
+            QVERIFY(d.vector);
+            QCOMPARE(d.fullSize, QSize(40, 10));
+            QCOMPARE(d.image.pixelColor(5, 5), QColor(Qt::blue));
+            QCOMPARE(d.image.pixelColor(15, 5), QColor(Qt::green));
+            QCOMPARE(d.image.pixelColor(25, 5), QColor(Qt::red));
+            QCOMPARE(d.image.pixelColor(35, 5).alpha(), 0);
+        }
+    }
+    void damagedCompression()
+    {
+        QByteArray body;
+        for (int i = 0; i < 300; ++i)
+            body += "<rect x='" + QByteArray::number(i * 7919 % 97) + "' width='3' height='" + QByteArray::number(i) + "'/>";
+        const QByteArray svg = "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>" + body + "</svg>";
+        const QByteArray good = gzip(svg);
+        QVERIFY(!decode(good, {50, 50}).image.isNull());
+        for (qsizetype cut = 0; cut < good.size() - 8; cut += 7)
+            QVERIFY(decode(good.left(cut), {50, 50}).image.isNull());
+        for (qsizetype at = 10; at < good.size() - 8; at += 3) {
+            QByteArray bad = good;
+            bad[at] = char(bad[at] ^ (1 << at % 8));
+            decode(bad, {50, 50}); // must end, and stay inside its memory
+        }
+        // 200 MB of spaces in 200 KB.
+        QElapsedTimer clock;
+        clock.start();
+        QVERIFY(decode(gzip("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>" + QByteArray(200 << 20, ' ') + "</svg>"), {50, 50}).image.isNull());
+        QVERIFY(clock.elapsed() < 10'000);
+    }
     void exifOrientation()
     {
         // 6: the camera was held upright, so the left of the stored image is its top.

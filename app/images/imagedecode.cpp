@@ -1,5 +1,8 @@
 #include "images/imagedecode.h"
 
+#include "images/safesvg.h"
+
+#include <QBuffer>
 #include <QImageReader>
 #include <QSet>
 
@@ -21,12 +24,12 @@ bool acceptableImage(QImageReader &reader)
 {
     static std::once_flag once;
     std::call_once(once, [] { QImageReader::setAllocationLimit(kAllocationLimitMb); });
+    const QByteArray format = reader.format();
+    if (isVector(format))
+        return false; // asking for its size already opens the files that it names
     const QSize size = reader.size();
     if (size.isEmpty())
         return false;
-    const QByteArray format = reader.format();
-    if (isVector(format))
-        return true; // its size costs nothing until it is drawn, and then the box counts
     return qint64(size.width()) * size.height()
            <= (scalesWhileDecoding(format) ? kMaxJpegPixels : kMaxPixels);
 }
@@ -44,13 +47,23 @@ QImage paintable(QImage image)
 DecodedImage decodeImage(QIODevice &device, QSize box, const qtx::CancelToken &token)
 {
     DecodedImage out;
-    QImageReader reader(&device);
-    if (box.isEmpty() || !acceptableImage(reader) || token.cancelled())
+    if (box.isEmpty())
         return out;
+    QImageReader reader(&device);
+    const QByteArray format = reader.format(); // told by the contents, whatever the name says
+    out.vector = isVector(format);
+    QBuffer svg;
+    if (out.vector) {
+        svg.setData(selfContainedSvg(device, token));
+        svg.open(QIODevice::ReadOnly);
+        reader.setDevice(&svg);
+        reader.setFormat("svg");
+    }
+    // The size of a vector image costs nothing until it is drawn, and then the box counts.
+    if (!(out.vector ? !reader.size().isEmpty() : acceptableImage(reader)) || token.cancelled())
+        return {};
 
     const QSize stored = reader.size();
-    const QByteArray format = reader.format();
-    out.vector = isVector(format);
     reader.setAutoTransform(true);
     const bool turned = reader.transformation() & QImageIOHandler::TransformationRotate90;
     const QSize storedBox = turned ? box.transposed() : box;
