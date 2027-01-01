@@ -11,7 +11,9 @@
 #include <map>
 #include <mutex>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <fstream>
 #include <sched.h>
@@ -381,6 +383,10 @@ TEST(ops, rename)
     CHECK_EQ(why(t.run(renameTo(t.dir / "a.txt", "b.txt"))), Why::Exists);
     CHECK_EQ(why(t.run(renameTo(t.dir / "a.txt", "x/y"))), Why::InvalidName);
     CHECK_EQ(readFile(t.dir / "b.txt"), "b");
+#ifdef _WIN32
+    if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version"))
+        return test::skip("wine reports success for a change of case, but keeps the old name");
+#endif
     CHECK(t.run(renameTo(t.dir / "a.txt", "A.txt")).status);
     CHECK_EQ(tree(t.dir.path()).count("A.txt"), 1u);
     CHECK_EQ(tree(t.dir.path()).count("a.txt"), 0u);
