@@ -24,7 +24,7 @@ void Report::add(const std::string &name, std::vector<double> samples, double bu
     Row row{name, unit, samples.size(), percentile(samples, 0.5), percentile(samples, 0.95),
             percentile(samples, 0.99), budget * scale_, budget > 0 ? judge : Judge::None, true};
     if (row.judge != Judge::None)
-        row.ok = (row.judge == Judge::P95 ? row.p95 : row.median) <= row.budget;
+        row.ok = (row.judge == Judge::P99 ? row.p99 : row.judge == Judge::P95 ? row.p95 : row.median) <= row.budget;
     rows_.push_back(row);
 }
 
@@ -37,7 +37,7 @@ bool Report::finish()
     bool ok = true;
     for (size_t i = 0; i < rows_.size(); ++i) {
         const Row &r = rows_[i];
-        const char *judged = r.judge == Judge::None ? "none" : r.judge == Judge::P95 ? "p95" : "median";
+        const char *judged = r.judge == Judge::None ? "none" : r.judge == Judge::P99 ? "p99" : r.judge == Judge::P95 ? "p95" : "median";
         ok = ok && r.ok;
         if (json_) {
             std::printf("%s\n  {\"name\": \"%s\", \"unit\": \"%s\", \"runs\": %zu, \"median\": %.3f, "

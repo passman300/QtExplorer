@@ -6,7 +6,7 @@
 
 namespace bench {
 
-enum class Judge { Median, P95, None };
+enum class Judge { Median, P95, P99, None };
 
 // Collects samples and compares one statistic with its budget.
 class Report {
