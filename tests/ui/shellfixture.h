@@ -20,12 +20,20 @@ inline void writeFile(const QString &path, int bytes)
 // A window over a temporary folder; nothing of the user's settings or index is touched.
 struct Shell {
     explicit Shell(AppContext::Lister lister = {}) : Shell(AppContext::Options{.cacheDir = {}, .autoIndex = false, .persist = false, .lister = std::move(lister)}) {}
-    explicit Shell(AppContext::Options options)
+    // ownDrive: the temporary folder is the only drive, so that indexing it is quick.
+    explicit Shell(AppContext::Options options, bool ownDrive = false)
     {
         if (options.cacheDir.isEmpty())
             options.cacheDir = dir.filePath(QStringLiteral("cache"));
         QDir(dir.path()).mkdir(QStringLiteral("root"));
         root = QDir(dir.path()).canonicalPath() + QStringLiteral("/root");
+        if (ownDrive) {
+            options.drives = [root = root.toStdString()] {
+                platform::Drive drive;
+                drive.root = root;
+                return std::vector<platform::Drive>{drive};
+            };
+        }
         context = std::make_unique<AppContext>(options);
         window = new MainWindow(*context);
     }

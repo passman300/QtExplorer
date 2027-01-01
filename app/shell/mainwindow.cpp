@@ -943,7 +943,11 @@ void MainWindow::reveal(const QString &path, bool rename)
 }
 
 void MainWindow::renameFailed(const QString &path, const QString &reason) { view().showRenameError(path, reason); }
-void MainWindow::thumbnailsChanged() { view().thumbnailsChanged(); }
+void MainWindow::thumbnailsChanged()
+{
+    if (!order_.isEmpty())
+        view().thumbnailsChanged();
+}
 
 int MainWindow::selectionCount() const { return order_.isEmpty() || isMapShown() || !view().snapshot().view ? 0 : view().selection().count(); }
 QStringList MainWindow::selectedPaths() const { return selectionCount() ? view().selectedPaths() : QStringList(); }

@@ -111,5 +111,4 @@ private:
     QPointer<QLineEdit> editor_;
     QLabel *editorError_ = nullptr, *dropTag_ = nullptr;
     int editing_ = -1;
-    bool committing_ = false;
 };

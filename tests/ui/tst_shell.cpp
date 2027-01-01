@@ -1,6 +1,11 @@
 #include "shellfixture.h"
 
+#include "integration/workspace.h"
+#include "ops/opscontroller.h"
+#include "ops/opwidgets.h"
+#include "overlay/overlay.h"
 #include "shell/addressbar.h"
+#include "treemap/treemapview.h"
 #include "shell/sidebar.h"
 #include "shell/statusbar.h"
 #include "shell/tabstrip.h"
@@ -399,7 +404,12 @@ private Q_SLOTS:
     // Criterion 5: every command does something, and none is enabled without a reason.
     void everyCommandWorks()
     {
-        Shell s;
+        // With everything attached that the program has.
+        MainWindow::extend = &Workspace::attach;
+        const auto reset = qScopeGuard([] { MainWindow::extend = {}; });
+        Shell s({.cacheDir = {}, .autoIndex = false, .persist = false}, true);
+        qputenv("XDG_DATA_HOME", s.dir.path().toUtf8()); // for the trash
+        Workspace &all = *Workspace::of(*s.window);
         QDir(s.root).mkpath(u"one/two"_s);
         writeFile(s.root + u"/one/file.txt"_s, 10);
         s.context->refreshDrives();
@@ -480,6 +490,34 @@ private Q_SLOTS:
         effect[u"theme.dark"_s] = [] { return Theme::instance().mode() == Theme::Mode::Dark; };
         effect[u"terminal"_s] = {}; // would start a program
 
+        const QString two = one + u"/two"_s;
+        const auto exists = [&](const QString &name) { return QFileInfo::exists(one + name); };
+        const auto operated = [&] { return QTest::qWaitFor([&] { return !all.ops().busy(); }, 3000); };
+        effect[u"newFolder"_s] = [&] { return exists(u"/New folder"_s); };
+        effect[u"cut"_s] = [&] { return all.ops().isCut(two); };
+        before[u"copy"_s] = [&] { QGuiApplication::clipboard()->clear(); };
+        effect[u"copy"_s] = [&] { return all.ops().canPaste() && !all.ops().isCut(two); };
+        before[u"paste"_s] = before[u"pasteInto"_s] = [&] { all.ops().copy({one + u"/file.txt"_s}); };
+        effect[u"paste"_s] = [&] { return exists(u"/file (2).txt"_s); };
+        effect[u"pasteInto"_s] = [&] { return exists(u"/two/file.txt"_s); };
+        effect[u"rename"_s] = [&] { auto *e = w.view().findChild<QLineEdit *>(); return e && e->isVisible(); };
+        effect[u"delete"_s] = [&] { return !exists(u"/two"_s); };
+        effect[u"deleteForever"_s] = [&] {
+            if (auto *question = w.findChild<OpDialog *>())
+                question->findChild<QPushButton *>(u"accept"_s)->click();
+            return !exists(u"/two"_s);
+        };
+        before[u"undo"_s] = [&] { all.ops().newFolder(one); QVERIFY(operated() && exists(u"/New folder"_s)); };
+        effect[u"undo"_s] = [&] { return !exists(u"/New folder"_s); };
+        before[u"redo"_s] = [&] { before[u"undo"_s](); all.ops().undo(); QVERIFY(operated()); };
+        effect[u"redo"_s] = [&] { return exists(u"/New folder"_s); };
+        effect[u"map"_s] = [&] { return w.isMapShown(); };
+        effect[u"showInMap"_s] = [&] { return w.isMapShown() && all.map().selectedPath() == two; };
+        effect[u"preview"_s] = [&] { return w.isPreviewShown(); };
+        effect[u"enlargePreview"_s] = [&] { return w.isPreviewEnlarged(); };
+        effect[u"search"_s] = [&] { return all.overlay().isOpen() && all.overlay().mode() == Overlay::Mode::Search; };
+        effect[u"palette"_s] = [&] { return all.overlay().isOpen() && all.overlay().mode() == Overlay::Mode::Palette; };
+
         QVERIFY(s.open(one));
         QStringList ids;
         for (const Command &c : w.commands().all())
@@ -489,15 +527,23 @@ private Q_SLOTS:
             while (w.tabStrip().count() > 1)
                 w.commands().run(u"closeTab");
             w.setWindowState(Qt::WindowNoState);
+            all.overlay().close();
+            w.setPreviewEnlarged(false);
+            w.setMapShown(false);
+            for (const QFileInfo &made : QDir(one).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot)) {
+                if (made.fileName() != u"two" && made.fileName() != u"file.txt")
+                    made.isDir() ? QDir(made.filePath()).removeRecursively() : QFile::remove(made.filePath());
+            }
+            QDir(one).mkdir(u"two"_s);
+            QFile::remove(one + u"/two/file.txt"_s);
             w.addressBar().edit();
             QTest::keyClick(w.addressBar().field(), Qt::Key_Escape);
             Theme::instance().setMode(Theme::Mode::Light);
             if (id == u"theme.light")
                 Theme::instance().setMode(Theme::Mode::Dark);
             QVERIFY(s.open(s.root) && s.open(one + u"/two"_s) && s.open(one));
-            const int two = w.view().indexOfName(u"two"_s);
-            QVERIFY(two >= 0);
-            w.view().setCurrent(two);
+            QVERIFY(w.view().indexOfName(u"two"_s) >= 0);
+            w.view().setCurrent(w.view().indexOfName(u"two"_s));
             w.view().setFocus();
             if (const auto prepare = before.value(id))
                 prepare();
@@ -508,24 +554,26 @@ private Q_SLOTS:
                 continue;
             const Command *command = w.commands().find(id);
             QVERIFY(!command->text.isEmpty());
-            const bool enabled = CommandRegistry::isEnabled(*command);
             if (id == u"rescanIndex") {
-                QVERIFY(!enabled);
+                QVERIFY(!CommandRegistry::isEnabled(*command));
                 continue;
             }
-            QVERIFY2(enabled, qPrintable(id));
+            QVERIFY2(QTest::qWaitFor([&] { return CommandRegistry::isEnabled(*w.commands().find(id)); }, 1000), qPrintable(id));
             QVERIFY2(!effect[id]() || id == u"newWindow" || id == u"shortcuts", qPrintable(id + u" has its effect before it ran"_s));
             QVERIFY(w.commands().run(id));
             QVERIFY2(QTest::qWaitFor([&] { return effect[id](); }, 2000), qPrintable(id + u" has no effect"_s));
             if (id == u"sidebar")
                 w.commands().run(id);
+            QVERIFY(operated());
         }
         Theme::instance().setMode(Theme::Mode::Light);
     }
 
     void keysAreUniqueAndBound()
     {
+        MainWindow::extend = &Workspace::attach;
         Shell s;
+        MainWindow::extend = {};
         QVERIFY(s.open(s.root));
         QHash<QString, QString> used;
         for (const Command &c : s.window->commands().all()) {

@@ -8,10 +8,8 @@
 #include <QHelpEvent>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMessageBox>
 #include <QMimeData>
 #include <QPainter>
-#include <QPushButton>
 #include <QScrollBar>
 #include <QTextLayout>
 #include <QToolTip>
@@ -515,7 +513,6 @@ void FileView::openEditor(int index, const QString &text, const QString &error)
     const bool isFolder = entryAt(index).attrs & qtx::kDir;
     const qsizetype extension = isFolder ? 0 : extensionOf(text).size();
     editor_->setSelection(0, int(extension ? text.size() - extension - 1 : text.size()));
-    connect(editor_, &QLineEdit::returnPressed, this, &FileView::commitRename);
     connect(editor_, &QLineEdit::textEdited, this, [this](const QString &now) {
         showEditorError(hooks_->nameError && !now.isEmpty() ? hooks_->nameError(now) : QString());
     });
@@ -581,38 +578,17 @@ void FileView::closeEditor()
 
 void FileView::commitRename()
 {
-    if (!editor_ || committing_)
+    if (!editor_)
         return;
     const QString path = pathAt(editing_), before = nameAt(editing_), after = editor_->text();
-    const bool isFolder = entryAt(editing_).attrs & qtx::kDir;
     if (after == before)
         return closeEditor();
     if (hooks_->nameError) {
         if (const QString error = hooks_->nameError(after); !error.isEmpty())
             return showEditorError(error);
     }
-    const QString oldExt = extensionOf(before).toString(), newExt = extensionOf(after).toString();
-    if (isFolder || oldExt.isEmpty() || newExt.isEmpty() || oldExt.compare(newExt, Qt::CaseInsensitive) == 0) {
-        closeEditor();
-        Q_EMIT renameRequested(path, after);
-        return;
-    }
-    committing_ = true;
-    auto *box = new QMessageBox(QMessageBox::NoIcon, u"Rename"_s,
-                                u"Change the extension from .%1 to .%2? The file may not open."_s.arg(oldExt, newExt), QMessageBox::NoButton, this);
-    box->setAttribute(Qt::WA_DeleteOnClose);
-    QPushButton *change = box->addButton(u"Change"_s, QMessageBox::AcceptRole);
-    QPushButton *keep = box->addButton(u"Keep .%1"_s.arg(oldExt), QMessageBox::RejectRole);
-    box->setDefaultButton(keep);
-    connect(box, &QMessageBox::finished, this, [=, this] {
-        committing_ = false;
-        const QString name = box->clickedButton() == change ? after : after.chopped(newExt.size()) + oldExt;
-        closeEditor();
-        setFocus(Qt::OtherFocusReason);
-        if (name != before)
-            Q_EMIT renameRequested(path, name);
-    });
-    box->open();
+    closeEditor();
+    Q_EMIT renameRequested(path, after); // the receiver asks about a changed extension
 }
 
 void FileView::showRenameError(const QString &path, const QString &reason)
@@ -638,6 +614,10 @@ bool FileView::eventFilter(QObject *watched, QEvent *e)
                 closeEditor();
                 return true;
             }
+            if (key == Qt::Key_Return || key == Qt::Key_Enter) { // the list must not see it: it would open the item
+                commitRename();
+                return true;
+            }
             if (key == Qt::Key_Tab || key == Qt::Key_Backtab) { // rename the next one
                 const int next = editing_ + (key == Qt::Key_Tab ? 1 : -1);
                 commitRename();
@@ -646,7 +626,7 @@ bool FileView::eventFilter(QObject *watched, QEvent *e)
                 return true;
             }
         }
-        if (e->type() == QEvent::FocusOut && static_cast<QFocusEvent *>(e)->reason() != Qt::PopupFocusReason && !committing_) {
+        if (e->type() == QEvent::FocusOut && static_cast<QFocusEvent *>(e)->reason() != Qt::PopupFocusReason) {
             // Leaving the field applies a valid name and drops an invalid one.
             const QString now = editor_->text();
             if (now.isEmpty() || (hooks_->nameError && !hooks_->nameError(now).isEmpty()))

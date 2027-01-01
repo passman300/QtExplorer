@@ -23,6 +23,7 @@ public:
         bool autoIndex = true;  // index a local volume once one of its folders is opened
         bool persist = true;    // load and save settings
         std::shared_ptr<qtx::HelperLauncher> launcher = {}; // tests; empty = the platform's
+        std::function<std::vector<platform::Drive>()> drives = {}; // tests; empty = the system's
         Lister lister = {};     // tests put slow or failing folders here; empty = the engine's
     };
     struct Place {

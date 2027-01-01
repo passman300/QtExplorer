@@ -1,0 +1,406 @@
+// The whole window with all modules, on real files.
+#include "shellfixture.h"
+
+#include "integration/workspace.h"
+#include "ipc/mftclient.h"
+#include "ops/opscontroller.h"
+#include "ops/opwidgets.h"
+#include "overlay/finder.h"
+#include "overlay/overlaylist.h"
+#include "preview/previewpane.h"
+#include "shell/sidebar.h"
+#include "shell/statusbar.h"
+#include "theme/controls.h"
+#include "treemap/treemapview.h"
+#include "view/format.h"
+
+#include <QApplication>
+#include <QClipboard>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMimeData>
+#include <QPushButton>
+
+using namespace Qt::StringLiterals;
+
+namespace {
+
+// Says no at the permission prompt.
+struct DecliningLauncher : qtx::HelperLauncher {
+    char driveLetter(const std::string &) override { return 'T'; }
+    Started start(const qtx::CancelToken &) override
+    {
+        ++prompts;
+        return {nullptr, 0, {qtx::Err::ElevationDeclined, 1223}};
+    }
+    std::atomic<int> prompts{0};
+};
+
+} // namespace
+
+class TestWorkspace : public QObject {
+    Q_OBJECT
+
+    std::unique_ptr<Shell> shell_;
+    QTemporaryDir data_;
+    std::shared_ptr<DecliningLauncher> launcher_;
+
+    MainWindow &window() const { return *shell_->window; }
+    Workspace &all() const { return *Workspace::of(window()); }
+    Overlay &overlay() const { return all().overlay(); }
+    QString at(const QString &name) const { return shell_->root + u'/' + name; }
+    bool has(const QString &name) const { return QFileInfo::exists(at(name)); }
+    bool shows(const QString &name) const { return window().view().indexOfName(name) >= 0; }
+    void select(const QString &name)
+    {
+        QTRY_VERIFY2(shows(name), qPrintable(name));
+        window().view().setFocus();
+        window().view().setCurrent(window().view().indexOfName(name));
+        QTRY_COMPARE(window().selectionCount(), 1);
+    }
+    void press(Qt::Key key, Qt::KeyboardModifiers modifiers = {}) { QTest::keyClick(QApplication::focusWidget() ? QApplication::focusWidget() : window().focusWidget(), key, modifiers); }
+    bool settled() { return QTest::qWaitFor([this] { return !all().ops().busy(); }, 5000); }
+    QStringList rows() const
+    {
+        QStringList out;
+        for (const auto &row : overlay().list().rows())
+            out.append(row.text);
+        return out;
+    }
+    void index()
+    {
+        window().context().refreshDrives();
+        QTRY_VERIFY(!window().context().drives().isEmpty());
+        window().context().index().open(toNative(shell_->root));
+        QTRY_VERIFY(window().context().volumeState(shell_->root) && window().context().volumeState(shell_->root)->phase == qtx::VolumeState::Ready);
+    }
+
+private Q_SLOTS:
+    void initTestCase()
+    {
+        Theme::install(*qApp);
+        MainWindow::extend = &Workspace::attach;
+        qputenv("XDG_DATA_HOME", data_.path().toUtf8()); // for the trash
+    }
+    void init()
+    {
+        launcher_ = std::make_shared<DecliningLauncher>();
+        QGuiApplication::clipboard()->clear();
+        shell_ = std::make_unique<Shell>(AppContext::Options{.cacheDir = {}, .autoIndex = false, .persist = false, .launcher = launcher_}, true);
+        QDir(shell_->root).mkpath(u"docs/old"_s);
+        QDir(shell_->root).mkpath(u"target"_s);
+        QFile notes(at(u"notes.txt"_s));
+        QVERIFY(notes.open(QIODevice::WriteOnly));
+        notes.write("the first line");
+        notes.close();
+        writeFile(at(u"big.bin"_s), 300'000);
+        writeFile(at(u"docs/report.txt"_s), 2000);
+        writeFile(at(u"docs/old/report 2023.txt"_s), 1000);
+        QVERIFY(shell_->open(shell_->root));
+        window().activateWindow();
+    }
+    void cleanup() { shell_.reset(); }
+
+    void copyCutPasteWithKeys()
+    {
+        select(u"notes.txt"_s);
+        press(Qt::Key_C, Qt::ControlModifier);
+        QVERIFY(shell_->open(at(u"target"_s)));
+        window().page().focusTarget()->setFocus();
+        press(Qt::Key_V, Qt::ControlModifier);
+        QTRY_VERIFY(has(u"target/notes.txt"_s));
+        QTRY_VERIFY(shows(u"notes.txt"_s));
+        QTRY_COMPARE(window().selectedPaths(), QStringList(at(u"target/notes.txt"_s)));
+        QCOMPARE(window().status().message(), u"Copied 1 item"_s);
+
+        QVERIFY(shell_->open(shell_->root));
+        select(u"big.bin"_s);
+        press(Qt::Key_X, Qt::ControlModifier);
+        QVERIFY(all().ops().isCut(at(u"big.bin"_s)));
+        QVERIFY(shell_->open(at(u"target"_s)));
+        window().page().focusTarget()->setFocus();
+        press(Qt::Key_V, Qt::ControlModifier);
+        QTRY_VERIFY(has(u"target/big.bin"_s) && !has(u"big.bin"_s));
+        QTRY_VERIFY(shows(u"big.bin"_s));
+        QTRY_VERIFY(!CommandRegistry::isEnabled(*window().commands().find(cmd::Paste))); // a cut is pasted once
+    }
+
+    void newFolderIsNamedAtOnce()
+    {
+        press(Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
+        QLineEdit *editor = nullptr;
+        QTRY_VERIFY((editor = window().view().findChild<QLineEdit *>()) && editor->isVisible());
+        QCOMPARE(editor->text(), u"New folder"_s);
+        editor->selectAll();
+        QTest::keyClicks(editor, u"Plans"_s);
+        QTest::keyClick(editor, Qt::Key_Return);
+        QTRY_VERIFY(has(u"Plans"_s) && !has(u"New folder"_s));
+        QTRY_COMPARE(window().selectedPaths(), QStringList(at(u"Plans"_s)));
+    }
+
+    void renameDeleteUndo()
+    {
+        writeFile(at(u"taken.txt"_s), 1);
+        select(u"notes.txt"_s);
+        press(Qt::Key_F2);
+        QLineEdit *editor = nullptr;
+        QTRY_VERIFY((editor = window().view().findChild<QLineEdit *>()) && editor->isVisible());
+        editor->selectAll();
+        QTest::keyClicks(editor, u"taken.txt"_s);
+        QTest::keyClick(editor, Qt::Key_Return);
+        QTRY_VERIFY((editor = window().view().findChild<QLineEdit *>()) && editor->isVisible()); // open again, with the reason
+        QVERIFY(has(u"notes.txt"_s));
+        QCOMPARE(window().page().path(), shell_->root);
+        QTest::keyClick(editor, Qt::Key_Escape);
+
+        // Another extension is a question, asked once.
+        press(Qt::Key_F2);
+        QTRY_VERIFY((editor = window().view().findChild<QLineEdit *>()) && editor->isVisible());
+        editor->selectAll();
+        QTest::keyClicks(editor, u"notes.md"_s);
+        QTest::keyClick(editor, Qt::Key_Return);
+        OpDialog *question = nullptr;
+        QTRY_VERIFY(question = window().findChild<OpDialog *>());
+        QCOMPARE(question->windowTitle(), u"Change the extension from .txt to .md?"_s);
+        question->findChild<QPushButton *>(u"reject"_s)->click();
+        QTRY_VERIFY(!window().findChild<OpDialog *>());
+        QVERIFY(settled() && has(u"notes.txt"_s));
+
+        QVERIFY(shell_->open(shell_->root));
+        select(u"notes.txt"_s);
+        press(Qt::Key_Delete);
+        QTRY_VERIFY(!has(u"notes.txt"_s));
+        QTRY_COMPARE(window().status().message(), u"Deleted 1 item"_s);
+        QTRY_VERIFY(!shows(u"notes.txt"_s));
+        auto *undo = [&]() -> FlatButton * {
+            for (FlatButton *b : window().status().findChildren<FlatButton *>()) {
+                if (b->isVisible() && b->text() == u"Undo")
+                    return b;
+            }
+            return nullptr;
+        }();
+        QVERIFY(undo);
+        undo->click();
+        QTRY_VERIFY(has(u"notes.txt"_s));
+        QTRY_COMPARE(window().status().message(), u"Delete undone"_s);
+        QTRY_VERIFY(shows(u"notes.txt"_s));
+        press(Qt::Key_Y, Qt::ControlModifier);
+        QTRY_VERIFY(!has(u"notes.txt"_s));
+        QVERIFY(settled());
+    }
+
+    void keysInTheSidebarChangeNoFiles()
+    {
+        select(u"notes.txt"_s);
+        window().sidebar().setFocus();
+        press(Qt::Key_Delete);
+        press(Qt::Key_X, Qt::ControlModifier);
+        QTest::qWait(50);
+        QVERIFY(has(u"notes.txt"_s) && !all().ops().busy() && !all().ops().isCut(at(u"notes.txt"_s)));
+    }
+
+    void dropOnAFolder()
+    {
+        FileView &view = window().view();
+        QTRY_VERIFY(shows(u"target"_s));
+        std::unique_ptr<QMimeData> mime(all().ops().mimeFor({at(u"notes.txt"_s)}));
+        const QPoint to = view.viewRect(view.indexOfName(u"target"_s)).topLeft() + QPoint(60, 8);
+        QDragEnterEvent enter(to, Qt::CopyAction | Qt::MoveAction, mime.get(), Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(view.viewport(), &enter);
+        QVERIFY(enter.isAccepted());
+        QDragMoveEvent move(to, Qt::CopyAction | Qt::MoveAction, mime.get(), Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(view.viewport(), &move);
+        QDropEvent drop(QPointF(to), Qt::CopyAction | Qt::MoveAction, mime.get(), Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(view.viewport(), &drop);
+        QTRY_VERIFY(has(u"target/notes.txt"_s));
+        QTRY_VERIFY(!has(u"notes.txt"_s)); // the same drive: moved
+        QVERIFY(settled());
+    }
+
+    void previewFollowsTheSelection()
+    {
+        window().commands().run(cmd::Preview);
+        QVERIFY(window().isPreviewShown());
+        select(u"notes.txt"_s);
+        QTRY_COMPARE(all().preview().kind(), PreviewContent::Kind::Text);
+        QVERIFY(all().preview().detailsText().contains(u"notes.txt"_s));
+        select(u"docs"_s);
+        QTRY_VERIFY(all().preview().detailsText().contains(u"docs"_s));
+        window().view().selectAll();
+        QTRY_VERIFY(all().preview().message().startsWith(u"4 items"_s));
+
+        // Enlarged, arrows go on through the files, and Space closes.
+        select(u"big.bin"_s);
+        press(Qt::Key_Space);
+        QVERIFY(window().isPreviewEnlarged() && all().preview().isEnlarged());
+        QTRY_VERIFY(all().preview().width() > 700 && !window().view().isVisible());
+        press(Qt::Key_Down);
+        QTRY_COMPARE(window().selectedPaths(), QStringList(at(u"notes.txt"_s)));
+        QTRY_COMPARE(all().preview().kind(), PreviewContent::Kind::Text);
+        press(Qt::Key_Space);
+        QVERIFY(!window().isPreviewEnlarged() && window().view().isVisible() && window().view().hasFocus());
+        QTRY_VERIFY(all().preview().width() <= 560);
+
+        // It lets go of a file that is deleted.
+        press(Qt::Key_Delete);
+        QTRY_VERIFY(!has(u"notes.txt"_s));
+        QVERIFY(!all().preview().detailsText().contains(u"notes.txt"_s));
+        QVERIFY(settled());
+    }
+
+    void mapDrillsIn()
+    {
+        index();
+        window().commands().run(cmd::Map);
+        TreemapView &map = all().map();
+        QVERIFY(map.isVisible());
+        const auto tile = [&](const QString &name) {
+            for (int i = 0; map.frame() && i < int(map.frame()->tiles.size()); ++i) {
+                if (map.tileText(i).startsWith(name + u','))
+                    return i;
+            }
+            return -1;
+        };
+        QTRY_VERIFY(tile(u"big.bin"_s) >= 0);
+        QCOMPARE(window().selectionCount(), 0);
+        map.selectTile(tile(u"docs"_s));
+        map.setFocus();
+        QTest::keyClick(&map, Qt::Key_Return);
+        QVERIFY(shell_->settled(at(u"docs"_s)));
+        QVERIFY(window().isMapShown());
+        QTRY_VERIFY(tile(u"report.txt"_s) >= 0);
+        QCOMPARE(map.folder(), at(u"docs"_s));
+        QTest::keyClick(&map, Qt::Key_Backspace);
+        QVERIFY(shell_->settled(shell_->root));
+        QTRY_VERIFY(tile(u"big.bin"_s) >= 0);
+
+        // Delete works on the tile, and the map forgets it.
+        map.selectTile(tile(u"big.bin"_s));
+        QTRY_VERIFY(CommandRegistry::isEnabled(*window().commands().find(cmd::Delete)));
+        QTest::keyClick(&map, Qt::Key_Delete);
+        QTRY_VERIFY(!has(u"big.bin"_s));
+        QTRY_VERIFY(map.frame() && tile(u"big.bin"_s) < 0);
+        window().setMapShown(false);
+        select(u"docs"_s);
+        window().commands().run(cmd::ShowInMap);
+        QTRY_VERIFY(map.selectedItem() && map.selectedItem()->path == at(u"docs"_s));
+    }
+
+    void searchThisFolder()
+    {
+        // Nothing is indexed, so the folders are read.
+        press(Qt::Key_F, Qt::ControlModifier);
+        QVERIFY(overlay().isOpen());
+        QCOMPARE(QApplication::focusWidget(), &overlay().field());
+        QTest::keyClicks(&overlay().field(), u"rep txt"_s);
+        QTRY_COMPARE(rows(), (QStringList{u"report.txt"_s, u"report 2023.txt"_s}));
+        QTRY_VERIFY(overlay().footer().startsWith(u"2 results in "_s));
+        press(Qt::Key_Down);
+        press(Qt::Key_Return, Qt::ControlModifier);
+        QVERIFY(!overlay().isOpen());
+        QVERIFY(shell_->settled(at(u"docs/old"_s)));
+        QTRY_COMPARE(window().selectedPaths(), QStringList(at(u"docs/old/report 2023.txt"_s)));
+        QVERIFY(window().view().hasFocus());
+
+        press(Qt::Key_F3);
+        QCOMPARE(rows(), (QStringList{u"Recent searches"_s, u"rep txt"_s}));
+        press(Qt::Key_Return);
+        QTRY_COMPARE(rows(), QStringList(u"report 2023.txt"_s));
+        overlay().field().setText(u"absent"_s);
+        QTRY_COMPARE(overlay().message(), u"Nothing named \"absent\" in old."_s);
+        press(Qt::Key_W, Qt::ControlModifier); // belongs to the window, which is covered
+        QVERIFY(overlay().isOpen());
+        press(Qt::Key_Escape);
+        QVERIFY(!overlay().isOpen() && window().view().hasFocus());
+    }
+
+    void searchEverywhere()
+    {
+        window().context().refreshDrives();
+        QTRY_VERIFY(!window().context().drives().isEmpty());
+        QVERIFY(shell_->open(at(u"target"_s)));
+        overlay().open(Overlay::Mode::Search);
+        press(Qt::Key_Tab);
+        QVERIFY(overlay().isEverywhere());
+        QCOMPARE(overlay().notice(), u"Everywhere needs an index of your drives."_s);
+        QTest::keyClicks(&overlay().field(), u"old"_s);
+        auto *build = overlay().findChild<QPushButton *>();
+        QVERIFY(build && build->isVisible());
+        build->click();
+        QTRY_COMPARE(rows(), QStringList(u"old"_s)); // without typing again
+        QCOMPARE(overlay().notice(), QString());
+        press(Qt::Key_Return);
+        QVERIFY(shell_->settled(at(u"docs/old"_s)));
+    }
+
+    void palette()
+    {
+        index();
+        QVERIFY(shell_->open(at(u"target"_s)));
+        press(Qt::Key_K, Qt::ControlModifier);
+        QVERIFY(rows().contains(u"Commands"_s) && rows().contains(u"New folder"_s));
+        QVERIFY(!rows().contains(u"Rename"_s)); // nothing is selected
+        QTest::keyClicks(&overlay().field(), u"old"_s);
+        QTRY_VERIFY(rows().size() > 1 && rows()[0] == u"Folders" && rows()[1] == u"old"); // from the index
+        press(Qt::Key_Return);
+        QVERIFY(shell_->settled(at(u"docs/old"_s)));
+        press(Qt::Key_K, Qt::ControlModifier);
+        QTest::keyClicks(&overlay().field(), u"large grid"_s);
+        QCOMPARE(rows(), (QStringList{u"Commands"_s, u"Large grid"_s}));
+        QCOMPARE(overlay().list().rows()[1].detail, u"Ctrl+Shift+1"_s);
+        press(Qt::Key_Return);
+        QCOMPARE(window().view().mode(), FileView::Mode::GridLarge);
+        overlay().open(Overlay::Mode::Palette);
+        overlay().field().setText(u"zzz"_s);
+        QCOMPARE(overlay().message(), u"No folder or command matches \"zzz\"."_s);
+        QTest::mouseClick(&overlay(), Qt::LeftButton, {}, QPoint(5, 5));
+        QVERIFY(!overlay().isOpen());
+    }
+
+    void fasterIndexIsDeclined()
+    {
+        QVERIFY(!window().commands().find(u"fastIndex")); // no drive can do it yet
+        index();
+        QTRY_VERIFY(window().commands().find(u"fastIndex"));
+        QVERIFY(window().commands().run(u"fastIndex"));
+        auto *question = window().findChild<OpDialog *>(u"fastIndexQuestion"_s);
+        QVERIFY(question && question->isVisible());
+        QCOMPARE(launcher_->prompts.load(), 0); // only after the explanation
+        question->findChild<QPushButton *>(u"accept"_s)->click();
+        QTRY_COMPARE(window().status().message(), u"Permission wasn't given, so only folders you can open will be indexed."_s);
+        QCOMPARE(launcher_->prompts.load(), 1);
+    }
+
+    void thumbnailsInTheGrid()
+    {
+        QImage picture(64, 64, QImage::Format_RGB32);
+        picture.fill(QColor(10, 200, 30));
+        QVERIFY(picture.save(at(u"green.png"_s)));
+        QVERIFY(shell_->open(at(u"target"_s)) && shell_->open(shell_->root));
+        window().commands().run(u"view.medium");
+        QTRY_VERIFY(shows(u"green.png"_s));
+        QTRY_COMPARE(window().view().viewport()->grab(window().view().viewRect(window().view().indexOfName(u"green.png"_s))).toImage()
+                         .pixelColor(window().view().viewRect(0).width() / 2, 50), QColor(10, 200, 30));
+    }
+
+    void closingAsksWhileBusy()
+    {
+        // Many files, so that the copy is still running when the window is closed.
+        QDir(shell_->root).mkdir(u"many"_s);
+        for (int i = 0; i < 3000; ++i)
+            writeFile(at(u"many/%1"_s.arg(i)), 1);
+        all().ops().copy({at(u"many"_s)});
+        all().ops().paste(at(u"target"_s));
+        QVERIFY(all().ops().busy());
+        window().close();
+        QVERIFY(shell_->window && window().isVisible());
+        auto *question = window().findChild<OpDialog *>();
+        QVERIFY(question);
+        question->findChild<QPushButton *>(u"reject"_s)->click();
+        QVERIFY(QTest::qWaitFor([&] { return !all().ops().busy(); }, 20000));
+        QVERIFY(has(u"target/many/2999"_s));
+    }
+};
+
+QTEST_MAIN(TestWorkspace)
+#include "tst_workspace.moc"

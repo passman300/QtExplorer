@@ -69,7 +69,7 @@ void AppContext::refreshDrives()
 {
     drivesToken_.cancel();
     drivesToken_ = {};
-    jobs_->run(qtx::Lane::Io, drivesToken_, [this, jobs = jobs_.get()](const qtx::CancelToken &token) {
+    jobs_->run(qtx::Lane::Io, drivesToken_, [this, jobs = jobs_.get(), list = options_.drives](const qtx::CancelToken &token) {
         QVector<Place> places{{u"Home"_s, toQString(qtx::normalizePath(toNative(QDir::homePath()))), int(Glyph::Home)}};
         const struct {
             const char *name;
@@ -84,7 +84,7 @@ void AppContext::refreshDrives()
             if (!path.isEmpty() && path != places[0].path && QFileInfo(path).isDir())
                 places.append({QLatin1StringView(s.name), path, int(s.glyph)});
         }
-        const std::vector<platform::Drive> found = platform::drives();
+        const std::vector<platform::Drive> found = list ? list() : platform::drives();
         jobs->post(token, [this, jobs, token, places, drives = QVector<platform::Drive>(found.begin(), found.end())]() mutable {
             places_ = places;
             // Keep what is known about a drive until the new answer arrives.
