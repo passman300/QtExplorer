@@ -51,6 +51,7 @@ private:
     void showMapMenu(QPoint global, const QString &path);
     void followFolder(const QString &path);
     void askFastIndex();
+    void askFastIndex(const std::string &root, bool helperProtected);
     bool mayClose();
 
     MainWindow &window_;

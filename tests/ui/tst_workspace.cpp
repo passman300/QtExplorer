@@ -463,8 +463,8 @@ private Q_SLOTS:
         index();
         QTRY_VERIFY(window().commands().find(u"fastIndex"));
         QVERIFY(window().commands().run(u"fastIndex"));
-        auto *question = window().findChild<OpDialog *>(u"fastIndexQuestion"_s);
-        QVERIFY(question && question->isVisible());
+        OpDialog *question = nullptr; // comes after a worker has looked at the helper
+        QTRY_VERIFY((question = window().findChild<OpDialog *>(u"fastIndexQuestion"_s)) && question->isVisible());
         QCOMPARE(launcher_->prompts.load(), 0); // only after the explanation
         question->findChild<QPushButton *>(u"accept"_s)->click();
         QTRY_COMPARE(window().status().message(), u"Permission wasn't given, so only folders you can open will be indexed."_s);

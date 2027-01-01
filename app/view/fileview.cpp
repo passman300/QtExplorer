@@ -257,16 +257,16 @@ FileView::RowText &FileView::textFor(int index, int nameWidth)
     if (gridSize()) {
         // Two centred lines: break the first at a sensible place, elide the second.
         QString first = name, second;
-        if (fm.horizontalAdvance(name) > nameWidth) {
-            QTextLayout layout(name, body);
-            QTextOption option;
-            option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-            layout.setTextOption(option);
-            layout.beginLayout();
-            QTextLine line = layout.createLine();
-            line.setLineWidth(nameWidth);
-            const int length = line.textLength();
-            layout.endLayout();
+        QTextLayout layout(name, body);
+        QTextOption option;
+        option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        layout.setTextOption(option);
+        layout.beginLayout();
+        QTextLine line = layout.createLine();
+        line.setLineWidth(nameWidth);
+        const int length = line.textLength();
+        layout.endLayout();
+        if (length < name.size()) {
             first = name.left(length).trimmed();
             second = elideName(name.mid(length), fm, nameWidth);
         }

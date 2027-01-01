@@ -5,6 +5,8 @@
 #include "shell/mainwindow.h"
 #include "theme/theme.h"
 
+#include "ops/fileops.h"
+
 #include <QApplication>
 #include <QDir>
 
@@ -44,7 +46,7 @@ int runApplication(int argc, char **argv, std::function<void(MainWindow &)> read
             if (qobject_cast<MainWindow *>(w))
                 delete w;
         }
-        clean = context.shutdown();
+        clean = context.shutdown() && qtx::FileOps::allWorkersEnded();
         if (!clean)
             std::_Exit(result); // a worker hangs in the system and still uses the context
     }

@@ -27,25 +27,25 @@ Version 2 is a rewrite from the ground up. The rule behind it: the interface thr
 
 ## Speed
 
-Measured with `qtx_bench all` on a 4-core Intel Xeon cloud machine with 15 GB of memory, Ubuntu 24.04, GCC 13, Qt 6.4.2, release build, files in the system cache. Drawing is measured without a screen, start with a virtual X server. The Windows numbers come from a shared GitHub test machine with 4 threads, Windows Server 2025, MSVC and Qt 6.9.1. They vary from run to run, and the two columns are different machines. **Bold** is over the budget.
+Measured with `qtx_bench all` on a 4-core Intel Xeon cloud machine with 15 GB of memory, Ubuntu 24.04, GCC 13, Qt 6.4.2, release build, files in the system cache. Drawing is measured without a screen, start with a virtual X server. The Windows numbers come from a shared GitHub test machine with 4 threads, Windows Server 2025, MSVC and Qt 6.11.3. They vary from run to run, and the two columns are different machines. **Bold** is over the budget.
 
 | What | Linux | Windows | Budget |
 |---|---|---|---|
 | Folder of 100,000 files: first names | 3.9 ms | 3.6 ms | 30 ms |
-| Folder of 100,000 files: complete and sorted | 61 ms | **311 ms** | 100 ms |
+| Folder of 100,000 files: complete and sorted | 61 ms | 55 to 102 ms | 100 ms |
 | Sort 100,000 files again (name / type) | 13 / 19 ms | 17 / 23 ms | 40 ms |
 | Filter 100,000 files | 6.2 ms | 8.4 ms | 40 ms |
-| Scan 202,041 entries in 2,000 folders | 68 ms | **402 ms** | 100 ms |
+| Scan 202,041 entries in 2,000 folders | 68 ms | 49 to 96 ms | 100 ms |
 | Search 1,000,000 names (median / 95th percentile) | 2.0 / 4.4 ms | 3.3 / 9.5 ms | 15 ms (95th) |
 | Load the index of 1,000,000 files | 26 ms | 46 ms | 150 ms |
 | Memory of that index | 74 MB | 74 MB | 90 MB |
 | Scroll step in details, 100,000 files (median / 99th percentile) | 0.39 / 0.47 ms | 0.92 / 1.9 ms | 4 / 8 ms |
-| Full page in the grid (median / 99th percentile) | 1.9 / 2.4 ms | **8.0 / 16 ms** | 4 / 8 ms |
+| Full page in the grid (median / 99th percentile) | 1.9 / 2.4 ms | 2.7 to 7.6 / up to **14.5 ms** | 4 / 8 ms |
 | Program start to painted folder | 52 ms | 154 ms | 300 ms |
 
 Drawing and start are measured on the whole window with every feature attached. Opening a folder of 200,000 files held the interface thread for 11 ms at most on Linux, and for 11 to 23 ms on Windows.
 
-On Windows, most of the time for a large folder is Windows handing over the names. The slowest of ten reads took 650 ms. The NTFS file table of the test machine, 1.4 million records, was read and indexed through the helper in 3.4 s (about 415,000 records/s). The first read was slower, at about 170,000 records/s, and another machine of the same kind managed only 120,000.
+On Windows, listing takes about 2.0 to 2.3 times as long as the bare system calls; `qtx_bench floor` measures both. The NTFS file table of the test machine, 1.4 million records, was read and indexed through the helper in 3.4 s (about 415,000 records/s). The first read was slower, at about 170,000 records/s, and another machine of the same kind managed only 120,000.
 
 Measure it yourself, on your own folder if you like:
 
@@ -103,12 +103,14 @@ tests/     engine and interface tests
 
 ## Build
 
+Use Qt 6.11.2 or newer if you can: older versions have known security flaws in SVG files, and the preview opens those.
+
 CMake 3.21, a C++20 compiler (GCC, Clang, MSVC or MinGW) and Qt 6.4 or newer with Widgets and Svg. Qt Multimedia and Qt PDF are optional; without them the preview says what is missing.
 
 Windows:
 
 ```powershell
-cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=C:/Qt/6.9.1/msvc2022_64
+cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=C:/Qt/6.11.3/msvc2022_64
 cmake --build build
 cmake --install build --prefix dist    # a folder that runs on any PC
 dist\bin\QtExplorer.exe

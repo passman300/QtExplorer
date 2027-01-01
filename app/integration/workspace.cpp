@@ -1,5 +1,7 @@
 #include "integration/workspace.h"
 
+#include "ipc/mftclient.h"
+
 #include "core/os.h"
 #include "images/imagestore.h"
 #include "ops/opscontroller.h"
@@ -12,6 +14,7 @@
 #include "treemap/treemapview.h"
 #include "view/format.h"
 
+#include <QPointer>
 #include <QApplication>
 #include <QClipboard>
 #include <QKeyEvent>
@@ -371,9 +374,25 @@ void Workspace::connectIndex()
 void Workspace::askFastIndex()
 {
     const std::string root = toNative(window_.context().volumeOf(window_.currentFolder()));
-    auto *dialog = new OpDialog(&window_, u"Index %1 faster?"_s.arg(driveName(root)),
-                                u"Windows will ask for permission. The index will list the names of all files on this drive, "
-                                "including files that you may not be able to open."_s);
+    // Reads permissions from disk, so the question waits for a worker.
+    const QPointer<Workspace> self(this);
+    qtx::Jobs &jobs = window_.context().jobs();
+    jobs.run(qtx::Lane::Io, {}, [self, root, &jobs](const qtx::CancelToken &token) {
+        const bool safe = qtx::helperIsProtected();
+        jobs.post(token, [self, root, safe] {
+            if (self)
+                self->askFastIndex(root, safe);
+        });
+    });
+}
+
+void Workspace::askFastIndex(const std::string &root, bool helperProtected)
+{
+    QString text = u"Windows will ask for permission. The index will list the names of all files on this drive, "
+                   "including files that you may not be able to open."_s;
+    if (!helperProtected)
+        text += u" QtExplorer is in a folder that other programs can change. Move it to Program Files to be safe."_s;
+    auto *dialog = new OpDialog(&window_, u"Index %1 faster?"_s.arg(driveName(root)), text);
     dialog->setObjectName(u"fastIndexQuestion"_s);
     dialog->setButtons(u"Index drive"_s, "primary", u"Cancel"_s);
     connect(dialog, &QDialog::accepted, this, [this, root] {
