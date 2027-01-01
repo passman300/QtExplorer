@@ -204,6 +204,8 @@ void TabController::deliver(FolderSnapshot snapshot, quint64 specNumber, const q
         failed_ = true;
         shown_ = {};
         listing_ = nullptr;
+        buildToken_.cancel(); // or the old files come back
+        sizesToken_.cancel();
         dropWatcher();
         Q_EMIT failed(where, status);
         return;

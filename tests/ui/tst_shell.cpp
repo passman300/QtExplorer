@@ -236,6 +236,29 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(s.window->view().count(), 1, 2000);
     }
 
+    void aFolderThatIsGoneDoesNotComeBack()
+    {
+        Shell s;
+        QDir(s.root).mkdir(u"gone"_s);
+        writeFile(s.at(u"gone/one"_s), 1);
+        QVERIFY(s.open(s.at(u"gone"_s)));
+        QTRY_VERIFY(s.window->page().controller().isWatching());
+        TabController &c = s.window->page().controller();
+        QTest::qWait(50);
+        QDir(s.at(u"gone"_s)).removeRecursively();
+        c.refresh();
+        QThread::msleep(150); // the failure is waiting to be delivered
+        qtx::ViewSpec spec = c.spec();
+        spec.descending = true;
+        c.setSpec(spec); // sorts the old files on a worker
+        QThread::msleep(100);
+        QTRY_VERIFY(s.window->page().showsState());
+        QTest::qWait(50);
+        QVERIFY(!c.snapshot().view);
+        QVERIFY(s.window->page().showsState());
+        QCOMPARE(s.window->view().count(), 0);
+    }
+
     void failures_data()
     {
         QTest::addColumn<int>("error");
