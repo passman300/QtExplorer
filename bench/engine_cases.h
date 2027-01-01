@@ -21,6 +21,7 @@ bool searchCase(const Options &, Report &);
 bool applyCase(const Options &, Report &);
 bool cacheCase(const Options &, Report &);
 #ifdef _WIN32
+bool floorCase(const Options &, Report &); // the cost of the system calls alone
 bool mftCase(const Options &, Report &); // a real drive; shows the permission prompt
 #endif
 
