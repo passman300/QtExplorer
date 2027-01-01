@@ -1,6 +1,7 @@
 #include "ops/clipboard.h"
 
 #include "core/os.h"
+#include "view/format.h"
 #include "ops/optext.h"
 
 #include <QMimeData>
@@ -25,7 +26,7 @@ QUrl urlOf(const QString &path)
 #ifdef Q_OS_WIN
     return QUrl::fromLocalFile(path);
 #else
-    return QUrl::fromEncoded("file://" + QByteArray::fromStdString(optext::toEngine(path)).toPercentEncoding("/"));
+    return QUrl::fromEncoded("file://" + QByteArray::fromStdString(toNative(path)).toPercentEncoding("/"));
 #endif
 }
 
@@ -34,11 +35,11 @@ QString pathOf(const QUrl &url)
     if (!url.isLocalFile())
         return {};
 #ifdef Q_OS_WIN
-    const std::string path = optext::toEngine(url.toLocalFile());
+    const std::string path = toNative(url.toLocalFile());
 #else
     const std::string path = QByteArray::fromPercentEncoding(url.path(QUrl::FullyEncoded).toLatin1()).toStdString();
 #endif
-    return optext::fromEngine(qtx::normalizePath(path));
+    return toQString(qtx::normalizePath(path));
 }
 
 } // namespace

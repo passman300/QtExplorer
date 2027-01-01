@@ -7,7 +7,7 @@
 #include <QFontMetrics>
 #include <QPainter>
 
-#include "preview/format.h"
+#include "view/format.h"
 
 #include <algorithm>
 #include <cmath>
@@ -286,7 +286,7 @@ QImage render(const Data &data, const std::vector<Tile> &tiles, QSize size, cons
             QRect head = tile.header().adjusted(1, 1, -1, 0);
             p.fillRect(head, color(Tok::Chrome));
             head.adjust(5, 0, -5, 0);
-            const QString bytes = sizeText(tile.bytes);
+            const QString bytes = formatSize(tile.bytes);
             const int bytesWidth = fm.horizontalAdvance(bytes);
             if (head.width() > bytesWidth + 48) {
                 p.setPen(color(Tok::Text2));
@@ -309,7 +309,7 @@ QImage render(const Data &data, const std::vector<Tile> &tiles, QSize size, cons
         }
         p.drawText(inner, Qt::AlignLeft | Qt::AlignTop, line);
         p.drawText(inner.adjusted(0, fm.height(), 0, 0), Qt::AlignLeft | Qt::AlignTop,
-                   fm.elidedText(sizeText(tile.bytes), Qt::ElideRight, inner.width()));
+                   fm.elidedText(formatSize(tile.bytes), Qt::ElideRight, inner.width()));
     }
     return image;
 }

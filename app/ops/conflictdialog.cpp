@@ -1,6 +1,7 @@
 #include "ops/conflictdialog.h"
 
 #include "core/os.h"
+#include "view/format.h"
 #include "ops/optext.h"
 #include "theme/theme.h"
 
@@ -209,8 +210,8 @@ void ConflictList::paintEvent(QPaintEvent *e)
         const qtx::Collision &c = rows_[size_t(i)];
         const QRect r(0, i * h - offset, viewport()->width(), h);
         paintChoices(p, right, r.y() + 8, indexOf(policies_[size_t(i)]), hover_.row == i ? hover_.choice : -1, c.canReplace);
-        QString name = optext::fromEngine(c.to);
-        name = name.startsWith(base) ? name.mid(base.size()) : optext::fileName(name); // where in the folder
+        QString name = toQString(c.to);
+        name = name.startsWith(base) ? name.mid(base.size()) : fileNameOf(name); // where in the folder
         p.setFont(body);
         p.setPen(tok(Tok::Text));
         const int nameWidth = choiceRect(0, right, 0).x() - kPad - 12;
@@ -226,9 +227,9 @@ void ConflictList::paintEvent(QPaintEvent *e)
             x += labelWidth;
             p.setPen(tok(Tok::Text));
             p.drawText(QRect(x, y, sizeWidth, lh), Qt::AlignVCenter,
-                       item.isDir ? u"Folder"_s : item.isLink ? u"Link"_s : optext::bytes(item.size));
+                       item.isDir ? u"Folder"_s : item.isLink ? u"Link"_s : formatSize(item.size));
             x += sizeWidth;
-            const QString date = optext::date(item.mtimeMs);
+            const QString date = formatDate(item.mtimeMs);
             p.drawText(QRect(x, y, right - x, lh), Qt::AlignVCenter, date);
             x += sm.horizontalAdvance(date) + 12;
             QStringList marks;
@@ -332,22 +333,22 @@ void ConflictList::describe()
     if (rows_.empty())
         return;
     const qtx::Collision &c = rows_[size_t(current_)];
-    setAccessibleDescription(optext::fileName(optext::fromEngine(c.to)) + u": "_s
+    setAccessibleDescription(fileNameOf(toQString(c.to)) + u": "_s
                              + policyText(policies_[size_t(current_)]) + u". Existing "_s
-                             + optext::bytes(c.existing.size) + u", "_s + optext::date(c.existing.mtimeMs)
-                             + u". Incoming "_s + optext::bytes(c.incoming.size) + u", "_s
-                             + optext::date(c.incoming.mtimeMs));
+                             + formatSize(c.existing.size) + u", "_s + formatDate(c.existing.mtimeMs)
+                             + u". Incoming "_s + formatSize(c.incoming.size) + u", "_s
+                             + formatDate(c.incoming.mtimeMs));
     QAccessibleEvent event(this, QAccessible::DescriptionChanged);
     QAccessible::updateAccessibility(&event);
 }
 
 ConflictDialog::ConflictDialog(QWidget *parent, std::vector<qtx::Collision> rows, const QString &destDir)
-    : OpDialog(parent, optext::fileName(destDir) + u" already has "_s + optext::number(rows.size()) + u" of these items"_s, {})
+    : OpDialog(parent, fileNameOf(destDir) + u" already has "_s + formatCount(rows.size()) + u" of these items"_s, {})
 {
     setFixedWidth(520);
     list_ = new ConflictList(std::move(rows), destDir, this);
     auto *all = new AllRow(list_, this);
     addContent(all);
     addContent(list_);
-    setButtons(u"Continue"_s, OpButton::Kind::Primary, u"Cancel"_s);
+    setButtons(u"Continue"_s, "primary", u"Cancel"_s);
 }

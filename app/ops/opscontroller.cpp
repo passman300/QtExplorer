@@ -3,6 +3,7 @@
 #include "core/os.h"
 #include "ops/clipboard.h"
 #include "ops/conflictdialog.h"
+#include "view/format.h"
 #include "ops/optext.h"
 #include "ops/progressstrip.h"
 #include "theme/theme.h"
@@ -14,8 +15,6 @@
 #include <QPointer>
 
 using namespace Qt::StringLiterals;
-using optext::fromEngine;
-using optext::toEngine;
 using qtx::OpKind;
 using qtx::Why;
 
@@ -36,7 +35,7 @@ std::vector<std::string> toEngineList(const QStringList &paths)
     std::vector<std::string> out;
     out.reserve(size_t(paths.size()));
     for (const QString &p : paths)
-        out.push_back(qtx::normalizePath(toEngine(p)));
+        out.push_back(qtx::normalizePath(toNative(p)));
     return out;
 }
 
@@ -117,8 +116,8 @@ void OpsController::transfer(OpKind kind, const QStringList &sources, const QStr
 {
     auto job = std::make_shared<Job>();
     job->request.kind = kind;
-    job->request.destDir = qtx::normalizePath(toEngine(destDir));
-    job->dest = optext::fileName(destDir);
+    job->request.destDir = qtx::normalizePath(toNative(destDir));
+    job->dest = fileNameOf(destDir);
     job->clearClipboard = fromClipboard;
     for (std::string &path : toEngineList(sources)) {
         if (qtx::parentPath(path) == job->request.destDir) {
@@ -152,7 +151,7 @@ void OpsController::check(const std::shared_ptr<Job> &job)
             return start(job);
         end(job); // no progress to show while the question is open
         job->row = nullptr;
-        auto *dialog = new ConflictDialog(window_, std::move(result.collisions), fromEngine(job->request.destDir));
+        auto *dialog = new ConflictDialog(window_, std::move(result.collisions), toQString(job->request.destDir));
         connect(dialog, &QDialog::accepted, this, [this, job, dialog] {
             for (qtx::Choice &c : dialog->list()->choices())
                 job->request.choices.push_back(std::move(c));
@@ -212,11 +211,11 @@ void OpsController::done(const std::shared_ptr<Job> &job, qtx::OpResult r)
             continue;
         const bool removed = r.kind != OpKind::Copy || job->undoing;
         if (removed && !i.from.empty())
-            paths.push_back(fromEngine(i.from));
+            paths.push_back(toQString(i.from));
         if (r.kind == OpKind::Recycle && !job->undoing)
             continue; // `to` is inside the trash
         if (!i.to.empty()) {
-            paths.push_back(fromEngine(i.to));
+            paths.push_back(toQString(i.to));
             if (firstNew.isEmpty() && i.why == Why::None)
                 firstNew = paths.back();
         }
@@ -225,7 +224,7 @@ void OpsController::done(const std::shared_ptr<Job> &job, qtx::OpResult r)
     if (r.problemCount && r.kind == OpKind::Rename && !job->undoing) {
         const qtx::OpItem &p = r.problems.front();
         end(job);
-        Q_EMIT renameFailed(fromEngine(p.from),
+        Q_EMIT renameFailed(toQString(p.from),
                             p.why == Why::Exists ? tr("A file with this name already exists.")
                                                  : optext::reason(p) + u'.');
         return;
@@ -259,14 +258,14 @@ void OpsController::fail(const std::shared_ptr<Job> &job, const qtx::OpResult &r
         list->setFixedSize(488, 260);
         list->setWordWrap(true);
         for (const qtx::OpItem &p : problems) {
-            const QString path = fromEngine(p.from.empty() ? p.to : p.from);
-            auto *item = new QListWidgetItem(optext::fileName(path) + u'\n' + optext::reason(p), list);
+            const QString path = toQString(p.from.empty() ? p.to : p.from);
+            auto *item = new QListWidgetItem(fileNameOf(path) + u'\n' + optext::reason(p), list);
             item->setToolTip(path.toHtmlEscaped());
         }
         if (count > problems.size())
-            new QListWidgetItem(tr("And %1 more").arg(optext::number(count - problems.size())), list);
+            new QListWidgetItem(tr("And %1 more").arg(formatCount(count - problems.size())), list);
         dialog->addContent(list);
-        dialog->setButtons(u"Close"_s, OpButton::Kind::Primary, {});
+        dialog->setButtons(u"Close"_s, "primary", {});
         dialog->open();
     });
     connect(row, &JobRow::retry, this, [this, row, old = job->request, dest = job->dest, problems = r.problems] {
@@ -309,11 +308,11 @@ void OpsController::deleteForever(const QStringList &paths)
 
 void OpsController::askPermanent(const std::vector<std::string> &paths, bool noBin)
 {
-    const QString what = paths.size() == 1 ? optext::fileName(fromEngine(paths.front())) : optext::items(paths.size());
+    const QString what = paths.size() == 1 ? fileNameOf(toQString(paths.front())) : optext::items(paths.size());
     auto *dialog = new OpDialog(window_, tr("Permanently delete %1?").arg(what),
                                 noBin ? tr("This location has no Recycle Bin. This can't be undone.")
                                       : tr("This can't be undone."));
-    dialog->setButtons(tr("Delete permanently"), OpButton::Kind::Danger, tr("Cancel"));
+    dialog->setButtons(tr("Delete permanently"), "danger", tr("Cancel"));
     connect(dialog, &QDialog::accepted, this, [this, paths] {
         auto job = std::make_shared<Job>();
         job->request.kind = OpKind::DeleteForever;
@@ -327,7 +326,7 @@ void OpsController::newFolder(const QString &dir)
 {
     auto job = std::make_shared<Job>();
     job->request.kind = OpKind::NewFolder;
-    job->request.destDir = toEngine(dir);
+    job->request.destDir = toNative(dir);
     job->request.newName = "New folder";
     start(job);
 }
@@ -345,7 +344,7 @@ QString OpsController::nameError(const QString &name)
     if (name.contains(u'/'))
         return tr("Names can't contain /");
 #endif
-    switch (qtx::checkName(toEngine(name))) {
+    switch (qtx::checkName(toNative(name))) {
     case Why::None: return {};
     case Why::NameTooLong: return tr("This name is too long.");
     default: return tr("The system reserves this name.");
@@ -362,13 +361,13 @@ void OpsController::rename(const QString &path, const QString &newName)
         const qsizetype dot = name.lastIndexOf(u'.');
         return dot > 0 ? name.mid(dot + 1) : QString();
     };
-    const QString oldExt = extension(optext::fileName(path)), newExt = extension(newName);
+    const QString oldExt = extension(fileNameOf(path)), newExt = extension(newName);
     if (oldExt.isEmpty() || oldExt.compare(newExt, Qt::CaseInsensitive) == 0)
         return startRename(path, newName);
     // Only a file has an extension to lose, and only the disk knows which one it is.
     qtx::OpRequest request;
     request.kind = OpKind::Rename;
-    request.sources = {toEngine(path)};
+    request.sources = {toNative(path)};
     ops_->check(request, [=, this](const qtx::CheckResult &result) {
         if (result.sourceIsDir)
             return startRename(path, newName);
@@ -376,7 +375,7 @@ void OpsController::rename(const QString &path, const QString &newName)
                                     newExt.isEmpty() ? tr("Remove the extension .%1?").arg(oldExt)
                                                      : tr("Change the extension from .%1 to .%2?").arg(oldExt, newExt),
                                     tr("The file may not open."));
-        dialog->setButtons(newExt.isEmpty() ? tr("Remove") : tr("Change"), OpButton::Kind::Plain, tr("Keep .%1").arg(oldExt));
+        dialog->setButtons(newExt.isEmpty() ? tr("Remove") : tr("Change"), "", tr("Keep .%1").arg(oldExt));
         connect(dialog, &QDialog::finished, this, [=, this](int code) {
             const QString stem = newExt.isEmpty() ? newName : newName.left(newName.size() - newExt.size() - 1);
             startRename(path, code == QDialog::Accepted ? newName : stem + u'.' + oldExt);
@@ -387,12 +386,12 @@ void OpsController::rename(const QString &path, const QString &newName)
 
 void OpsController::startRename(const QString &path, const QString &newName)
 {
-    if (newName == optext::fileName(path))
+    if (newName == fileNameOf(path))
         return;
     auto job = std::make_shared<Job>();
     job->request.kind = OpKind::Rename;
-    job->request.sources = {toEngine(path)};
-    job->request.newName = toEngine(newName);
+    job->request.sources = {toNative(path)};
+    job->request.newName = toNative(newName);
     start(job);
 }
 

@@ -29,8 +29,6 @@ public:
     explicit ImageStore(qtx::Jobs &, QObject *parent = nullptr);
     ~ImageStore() override;
 
-    // Drawn from the extension alone (without its dot); px are device pixels.
-    QPixmap typeIcon(QStringView ext, uint16_t attrs, int px);
     // Null until ready() has named the key, and for files that have no image. Valid until
     // control returns to the event loop.
     const QPixmap *find(const ImageKey &);

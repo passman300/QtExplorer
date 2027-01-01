@@ -1,9 +1,7 @@
 #include "ops/optext.h"
 
-#include "core/utf.h"
+#include "view/format.h"
 
-#include <QDateTime>
-#include <QLocale>
 
 using namespace Qt::StringLiterals;
 using qtx::OpKind;
@@ -11,66 +9,7 @@ using qtx::Why;
 
 namespace optext {
 
-QString fromEngine(std::string_view path)
-{
-    const std::u16string text = qtx::toUtf16(path);
-    return QString::fromUtf16(text.data(), qsizetype(text.size()));
-}
-
-std::string toEngine(const QString &path)
-{
-    const std::u16string text = path.toStdU16String();
-#ifdef Q_OS_WIN
-    return qtx::toWtf8(text);
-#else
-    std::string out; // decodeWtf8() turned each odd byte into 0xDC00 + byte
-    size_t from = 0;
-    for (size_t i = 0; i < text.size(); ++i) {
-        if (text[i] >= 0xDC80 && text[i] <= 0xDCFF && (i == 0 || (text[i - 1] & 0xFC00) != 0xD800)) {
-            out += qtx::toWtf8(std::u16string_view(text).substr(from, i - from));
-            out.push_back(char(text[i] & 0xFF));
-            from = i + 1;
-        }
-    }
-    return out += qtx::toWtf8(std::u16string_view(text).substr(from));
-#endif
-}
-
-QString fileName(const QString &path)
-{
-#ifdef Q_OS_WIN
-    const qsizetype slash = qMax(path.lastIndexOf(u'/'), path.lastIndexOf(u'\\'));
-#else
-    const qsizetype slash = path.lastIndexOf(u'/');
-#endif
-    return slash + 1 < path.size() ? path.mid(slash + 1) : path;
-}
-
-QString number(quint64 n) { return QLocale().toString(n); }
-QString items(quint64 n) { return n == 1 ? u"1 item"_s : number(n) + u" items"_s; }
-
-QString bytes(quint64 n)
-{
-    if (n < 1024)
-        return n == 1 ? u"1 byte"_s : number(n) + u" bytes"_s;
-    static constexpr const char16_t *kUnits[] = {u"KB", u"MB", u"GB", u"TB", u"PB"};
-    double v = double(n) / 1024;
-    int unit = 0;
-    for (; v >= 999.5 && unit < 4; ++unit)
-        v /= 1024;
-    return QLocale().toString(v, 'f', v < 99.95 && unit > 0 ? 1 : 0) + u' ' + QString::fromUtf16(kUnits[unit]);
-}
-
-QString date(qint64 ms)
-{
-    const QDateTime t = QDateTime::fromMSecsSinceEpoch(ms);
-    const qint64 days = t.date().daysTo(QDate::currentDate());
-    if (days == 0)
-        return u"Today "_s + t.toString(u"HH:mm"_s);
-    if (days == 1)
-        return u"Yesterday "_s + t.toString(u"HH:mm"_s);
-    return QLocale().toString(t.date(), QLocale::ShortFormat);
-}
+QString items(quint64 n) { return plural(n, "item", "items"); }
 
 QString reason(const qtx::OpItem &item)
 {
@@ -124,7 +63,7 @@ Words words(OpKind kind)
 QString running(OpKind kind, const qtx::OpProgress &p, const QString &dest, bool undoing)
 {
     const Words w = words(kind);
-    const QString count = p.total ? number(p.done) + u" of "_s + items(p.total) : u"items"_s;
+    const QString count = p.total ? formatCount(p.done) + u" of "_s + items(p.total) : u"items"_s;
     if (undoing)
         return w.noun + u": undoing "_s + count;
     return w.doing + u' ' + count + (dest.isEmpty() ? QString() : u" to "_s + dest);
@@ -147,13 +86,13 @@ QString finished(const qtx::OpResult &r)
         skipped += i.why == Why::Skipped;
     if (!r.done)
         return skipped ? u"Skipped "_s + items(skipped) : u"Nothing to do"_s;
-    return w.did + u' ' + items(r.done) + (skipped ? u", skipped "_s + number(skipped) : QString());
+    return w.did + u' ' + items(r.done) + (skipped ? u", skipped "_s + formatCount(skipped) : QString());
 }
 
 QString failed(const qtx::OpResult &r)
 {
     const QString who = r.problemCount == 1 && !r.problems.empty()
-        ? fileName(fromEngine(r.problems.front().from.empty() ? r.problems.front().to : r.problems.front().from))
+        ? fileNameOf(toQString(r.problems.front().from.empty() ? r.problems.front().to : r.problems.front().from))
         : items(r.problemCount);
     return who + u" couldn't be "_s + words(r.kind).participle;
 }

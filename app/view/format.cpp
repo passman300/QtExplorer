@@ -91,6 +91,14 @@ QString formatDate(qint64 ms, QDate today)
     return locale.toString(when.date(), QLocale::ShortFormat);
 }
 
+QString formatLength(qint64 ms)
+{
+    const qint64 s = qMax<qint64>(ms, 0) / 1000;
+    const auto two = [](qint64 v) { return QStringLiteral("%1").arg(v, 2, 10, QLatin1Char('0')); };
+    return s >= 3600 ? QStringLiteral("%1:%2:%3").arg(s / 3600).arg(two(s / 60 % 60), two(s % 60))
+                     : QStringLiteral("%1:%2").arg(s / 60).arg(two(s % 60));
+}
+
 QString formatCount(quint64 n) { return QLocale().toString(qulonglong(n)); }
 
 QString plural(quint64 n, const char *one, const char *many)

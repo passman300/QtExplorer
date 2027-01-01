@@ -1,11 +1,12 @@
 #include "preview/previewpane.h"
 
 #include "core/types.h"
-#include "images/typeicon.h"
-#include "preview/panebutton.h"
-#include "preview/format.h"
+#include "theme/icons.h"
+#include "theme/controls.h"
+#include "view/format.h"
 #include "preview/panels.h"
 
+#include <QPainter>
 #include <QDir>
 #include <QFileInfo>
 #include <QFontDatabase>
@@ -191,9 +192,7 @@ void PreviewPane::present(const Item &item, PreviewContent content)
     case Kind::Info: {
         showMessage({});
         const qreal dpr = devicePixelRatioF();
-        QPixmap icon = typeIconPixmap(Tok::Folder, item.attrs, qRound(64 * dpr));
-        icon.setDevicePixelRatio(dpr);
-        message_->setPixmap(icon);
+        message_->setPixmap(glyphPixmap(Glyph::Folder, tok(Tok::Folder), 64, dpr));
         break;
     }
     case Kind::Image:
@@ -220,7 +219,7 @@ void PreviewPane::present(const Item &item, PreviewContent content)
             for (QWidget *child : player_->findChildren<QWidget *>())
                 watchKeys(child);
             connect(player_, &PlayerPanel::lengthKnown, this, [this](qint64 ms) {
-                length_ = lengthText(ms);
+                length_ = formatLength(ms);
                 updateDetails();
             });
             connect(player_, &PlayerPanel::failed, this, [this] {
@@ -270,7 +269,7 @@ void PreviewPane::presentSummary()
         if (item.size != UINT64_MAX) // a folder whose size is not known yet
             bytes += item.size;
     }
-    showMessage(tr("%L1 items, %2").arg(selection_.size()).arg(sizeText(bytes)));
+    showMessage(tr("%L1 items, %2").arg(selection_.size()).arg(formatSize(bytes)));
     updateDetails();
     Q_EMIT loaded({});
 }
@@ -304,9 +303,9 @@ void PreviewPane::updateDetails()
             rows.push_back({tr("Type"), type_});
         // A folder without a known size gets no row instead of a wrong one.
         if (!folder || (item.size && item.size != UINT64_MAX))
-            rows.push_back({tr("Size"), sizeText(item.size)});
+            rows.push_back({tr("Size"), formatSize(item.size)});
         if (item.mtimeMs)
-            rows.push_back({tr("Modified"), dateText(item.mtimeMs)});
+            rows.push_back({tr("Modified"), formatDate(item.mtimeMs)});
         if (!dimensions_.isEmpty())
             rows.push_back({tr("Dimensions"), tr("%1 × %2").arg(dimensions_.width()).arg(dimensions_.height())});
         // Its row is there from the start, so that nothing moves when it becomes known.

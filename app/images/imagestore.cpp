@@ -4,7 +4,7 @@
 #include "images/imagedecode.h"
 #include "images/safefile.h"
 #include "images/shellimage.h"
-#include "images/typeicon.h"
+#include "theme/theme.h"
 
 #include <QThread>
 
@@ -62,11 +62,6 @@ ImageStore::~ImageStore()
     life_.cancel();
     for (const auto &token : std::as_const(flying_))
         token.cancel();
-}
-
-QPixmap ImageStore::typeIcon(QStringView ext, uint16_t attrs, int px)
-{
-    return typeIconPixmap(attrs & qtx::kDir ? Tok::Folder : typeToken(ext), attrs, px);
 }
 
 bool ImageStore::hasThumbnail(QStringView ext)
