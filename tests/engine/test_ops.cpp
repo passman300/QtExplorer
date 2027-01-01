@@ -1,0 +1,859 @@
+#include "test.h"
+
+#include "core/os.h"
+#include "core/utf.h"
+#include "ops/fileops.h"
+#include "ops/ops_p.h"
+
+#include <condition_variable>
+#include <deque>
+#include <filesystem>
+#include <map>
+#include <mutex>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <fstream>
+#include <sched.h>
+#include <sys/mount.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+// Everything here happens inside a test::TempDir or a tmpfs mounted in one. The guard for
+// real roots is tested as a question (isRoot), never by asking for a real root's deletion.
+using namespace qtx;
+using test::readFile;
+using test::writeFile;
+
+namespace {
+
+// Plays the UI thread: callbacks run inside wait().
+class Ui {
+public:
+    Poster poster()
+    {
+        return [this](Task t) {
+            const std::lock_guard lock(m_);
+            q_.push_back(std::move(t));
+            cv_.notify_one();
+        };
+    }
+    void wait(const bool &done)
+    {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (!done) {
+            std::unique_lock lock(m_);
+            if (!cv_.wait_until(lock, until, [this] { return !q_.empty(); })) {
+                test::fail(__FILE__, __LINE__, "operation did not finish");
+                throw test::Abort{};
+            }
+            Task t = std::move(q_.front());
+            q_.pop_front();
+            lock.unlock();
+            t();
+        }
+    }
+
+private:
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::deque<Task> q_;
+};
+
+struct Rig {
+#ifndef _WIN32
+    // Each rig has its own home trash on the volume of the test folder.
+    Rig() { setenv("XDG_DATA_HOME", dir.dir("xdg").c_str(), 1); }
+#endif
+    test::TempDir dir;
+    Ui ui;
+    FileOps ops{ui.poster()};
+
+    OpResult run(OpRequest r, FileOps::OnProgress p = nullptr)
+    {
+        OpResult out;
+        bool done = false;
+        ops.start(std::move(r), std::move(p), [&](OpResult x) { out = std::move(x); done = true; });
+        ui.wait(done);
+        return out;
+    }
+    OpResult undo() { return back(&FileOps::undo); }
+    OpResult redo() { return back(&FileOps::redo); }
+    CheckResult check(OpRequest r)
+    {
+        CheckResult out;
+        bool done = false;
+        ops.check(std::move(r), [&](CheckResult x) { out = std::move(x); done = true; });
+        ui.wait(done);
+        return out;
+    }
+
+private:
+    OpResult back(CancelToken (FileOps::*fn)(void *, FileOps::OnProgress, FileOps::OnResult))
+    {
+        OpResult out;
+        bool done = false;
+        (ops.*fn)(nullptr, nullptr, [&](OpResult x) { out = std::move(x); done = true; });
+        ui.wait(done);
+        return out;
+    }
+};
+
+OpRequest request(OpKind kind, std::vector<std::string> sources, std::string dest = {}, std::vector<Choice> c = {})
+{
+    OpRequest r;
+    r.kind = kind;
+    r.sources = std::move(sources);
+    r.destDir = std::move(dest);
+    r.choices = std::move(c);
+    return r;
+}
+OpRequest renameTo(std::string from, std::string name)
+{
+    OpRequest r = request(OpKind::Rename, {std::move(from)});
+    r.newName = std::move(name);
+    return r;
+}
+OpRequest folder(std::string dir, std::string name)
+{
+    OpRequest r = request(OpKind::NewFolder, {}, std::move(dir));
+    r.newName = std::move(name);
+    return r;
+}
+
+std::filesystem::path native(const std::string &p)
+{
+#ifdef _WIN32
+    return widePath(p);
+#else
+    return p;
+#endif
+}
+bool exists(const std::string &p) { return std::filesystem::exists(std::filesystem::symlink_status(native(p))); }
+
+std::map<std::string, std::string> tree(const std::string &root)
+{
+    std::map<std::string, std::string> out;
+    if (!exists(root))
+        return out;
+    const std::filesystem::path top = native(root);
+    for (const auto &e : std::filesystem::recursive_directory_iterator(top)) {
+#ifdef _WIN32
+        const std::string key = toWtf8(e.path().lexically_relative(top).generic_u16string());
+#else
+        const std::string key = e.path().lexically_relative(top).string(); // odd bytes as they are
+#endif
+        out[key] = e.is_symlink() ? "-> " + std::filesystem::read_symlink(e.path()).generic_string()
+            : e.is_directory()    ? "<dir>"
+            : e.is_regular_file() ? std::to_string(e.file_size()) + ":" + readFile(joinPath(root, key)).substr(0, 64)
+                                  : "<special>";
+    }
+    return out;
+}
+Why why(const OpResult &r) { return r.items.empty() ? Why::None : r.items.front().why; }
+
+} // namespace
+
+TEST(ops, names)
+{
+    CHECK_EQ(checkName(""), Why::InvalidName);
+    CHECK_EQ(checkName(".."), Why::InvalidName);
+    CHECK_EQ(checkName("a/b"), Why::InvalidName);
+    CHECK_EQ(checkName("report (2).pdf"), Why::None);
+    CHECK_EQ(checkName(std::string(300, 'a')), Why::NameTooLong);
+}
+
+TEST(ops, roots_are_recognised)
+{
+    const test::TempDir dir;
+#ifdef _WIN32
+    const std::string root = "C:\\";
+#else
+    const std::string root = "/";
+#endif
+    CHECK(ops::isRoot(root, ops::lookup(root)));
+    CHECK(!ops::isRoot(dir.path(), ops::lookup(dir.path())));
+}
+
+TEST(ops, copy_undo_redo)
+{
+    Rig t;
+    writeFile(joinPath(t.dir.dir("src/sub"), "a.txt"), "hello");
+    writeFile(t.dir / "src/b.bin", std::string(700000, 'b'));
+    const std::string dst = t.dir.dir("dst");
+    const auto before = tree(t.dir / "src");
+    const OpResult r = t.run(request(OpKind::Copy, {t.dir / "src"}, dst));
+    CHECK(r.status);
+    CHECK_EQ(r.problemCount, 0u);
+    CHECK_EQ(r.done, 4u);
+    CHECK(r.undoId != 0);
+    CHECK(tree(dst + "/src") == before);
+    REQUIRE(t.ops.canUndo());
+    CHECK_EQ(t.ops.undoKind(), OpKind::Copy);
+    CHECK(t.undo().status);
+    CHECK(!exists(dst + "/src"));
+    CHECK(tree(t.dir / "src") == before);
+    REQUIRE(t.ops.canRedo());
+    CHECK(t.redo().status);
+    CHECK(tree(dst + "/src") == before);
+    CHECK(t.undo().status);
+    CHECK(!exists(dst + "/src"));
+}
+
+TEST(ops, undo_of_a_copy_that_was_edited_is_refused)
+{
+    Rig t;
+    t.dir.dir("src");
+    writeFile(t.dir / "src/a", "one");
+    const std::string dst = t.dir.dir("dst");
+    t.run(request(OpKind::Copy, {t.dir / "src"}, dst));
+    writeFile(dst + "/src/new", "my work");
+    CHECK_EQ(why(t.undo()), Why::Changed);
+    CHECK_EQ(readFile(dst + "/src/new"), "my work");
+    CHECK_EQ(readFile(dst + "/src/a"), "one");
+}
+
+TEST(ops, move_undo_redo)
+{
+    Rig t;
+    t.dir.dir("src");
+    writeFile(t.dir / "src/a", "one");
+    const std::string dst = t.dir.dir("dst");
+    CHECK(t.run(request(OpKind::Move, {t.dir / "src"}, dst)).status);
+    CHECK(!exists(t.dir / "src"));
+    CHECK_EQ(readFile(dst + "/src/a"), "one");
+    CHECK(t.undo().status);
+    CHECK(!exists(dst + "/src"));
+    CHECK_EQ(readFile(t.dir / "src/a"), "one");
+    CHECK(t.redo().status);
+    CHECK_EQ(readFile(dst + "/src/a"), "one");
+    writeFile(t.dir / "src", "another"); // the old place is taken meanwhile
+    CHECK_EQ(why(t.undo()), Why::Exists);
+    CHECK_EQ(readFile(t.dir / "src"), "another");
+    CHECK_EQ(readFile(dst + "/src/a"), "one");
+}
+
+TEST(ops, undo_of_a_move_whose_target_was_swapped_is_refused)
+{
+    Rig t;
+    writeFile(t.dir / "a", "one");
+    const std::string dst = t.dir.dir("dst");
+    t.run(request(OpKind::Move, {t.dir / "a"}, dst));
+    std::filesystem::rename(native(dst + "/a"), native(dst + "/kept"));
+    writeFile(dst + "/a", "someone else's");
+    CHECK_EQ(why(t.undo()), Why::Changed);
+    CHECK_EQ(readFile(dst + "/a"), "someone else's");
+    CHECK(!exists(t.dir / "a"));
+}
+
+TEST(ops, collisions_and_policies)
+{
+    Rig t;
+    t.dir.dir("in/d/deep");
+    t.dir.dir("in/mixed");
+    for (const char *n : {"f", "g", "h", "d/same"})
+        writeFile(t.dir / (std::string("in/") + n), std::string("new ") + n);
+    writeFile(t.dir / "in/d/only", "only");
+    writeFile(t.dir / "in/d/deep/x", "x");
+    const std::string dst = t.dir.dir("dst");
+    t.dir.dir("dst/d");
+    for (const char *n : {"f", "g", "h", "d/same", "mixed"})
+        writeFile(t.dir / (std::string("dst/") + n), std::string("old ") + n);
+    writeFile(dst + "/d/mine", "mine");
+    const std::vector<std::string> all{t.dir / "in/d", t.dir / "in/f", t.dir / "in/g", t.dir / "in/h", t.dir / "in/mixed"};
+    const CheckResult c = t.check(request(OpKind::Copy, all, dst));
+    REQUIRE(c.collisions.size() == 5);
+    CHECK_EQ(c.collisions[0].from, normalizePath(t.dir / "in/d/same"));
+    CHECK_EQ(c.collisions[1].existing.size, 5u);
+    CHECK(c.collisions[1].canReplace);
+    CHECK(!c.collisions[4].canReplace);
+
+    // Without answers nothing is overwritten and every collision is reported.
+    OpResult r = t.run(request(OpKind::Copy, all, dst));
+    CHECK_EQ(r.problemCount, 5u);
+    CHECK_EQ(r.problems[0].why, Why::Exists);
+    CHECK_EQ(readFile(dst + "/f"), "old f");
+    CHECK_EQ(readFile(dst + "/d/same"), "old d/same");
+    CHECK_EQ(readFile(dst + "/d/only"), "only");
+    CHECK(t.undo().status);
+    CHECK(!exists(dst + "/d/only") && !exists(dst + "/d/deep"));
+    CHECK_EQ(readFile(dst + "/d/mine"), "mine");
+
+    r = t.run(request(OpKind::Copy, all, dst,
+                      {{t.dir / "in/f", Policy::Replace},
+                       {t.dir / "in/g", Policy::Skip},
+                       {t.dir / "in/h", Policy::KeepBoth},
+                       {t.dir / "in/mixed", Policy::Replace},
+                       {t.dir / "in/d/same", Policy::KeepBoth}}));
+    CHECK_EQ(readFile(dst + "/f"), "new f");
+    CHECK_EQ(readFile(dst + "/g"), "old g");
+    CHECK_EQ(r.items[2].why, Why::Skipped);
+    CHECK_EQ(readFile(dst + "/h"), "old h");
+    CHECK_EQ(readFile(dst + "/h (2)"), "new h");
+    CHECK_EQ(readFile(dst + "/mixed"), "old mixed");
+    CHECK_EQ(r.problemCount, 1u);
+    CHECK_EQ(r.problems[0].why, Why::TypeMismatch);
+    CHECK_EQ(r.replaced, 1u);
+    CHECK_EQ(readFile(dst + "/d/same (2)"), "new d/same");
+    CHECK(t.undo().status); // leaves the replaced file, for which there is no way back
+    CHECK_EQ(readFile(dst + "/f"), "new f");
+    CHECK(!exists(dst + "/h (2)"));
+}
+
+TEST(ops, move_merges_folders_and_undo_splits_them)
+{
+    Rig t;
+    t.dir.dir("in/d/sub");
+    writeFile(t.dir / "in/d/a", "a");
+    writeFile(t.dir / "in/d/sub/b", "b");
+    writeFile(t.dir / "in/d/f.txt", "new");
+    t.dir.dir("dst/d/sub");
+    writeFile(t.dir / "dst/d/f.txt", "old");
+    writeFile(t.dir / "dst/d/sub/c", "c");
+    const auto in = tree(t.dir / "in"), out = tree(t.dir / "dst");
+    CHECK(t.run(request(OpKind::Move, {t.dir / "in/d"}, t.dir / "dst", {{t.dir / "in/d/f.txt", Policy::KeepBoth}})).status);
+    CHECK(!exists(t.dir / "in/d"));
+    CHECK_EQ(readFile(t.dir / "dst/d/f (2).txt"), "new");
+    CHECK_EQ(readFile(t.dir / "dst/d/f.txt"), "old");
+    CHECK_EQ(readFile(t.dir / "dst/d/sub/b"), "b");
+    const auto merged = tree(t.dir / "dst");
+    CHECK(t.undo().status);
+    CHECK(tree(t.dir / "in") == in);
+    CHECK(tree(t.dir / "dst") == out);
+    CHECK(t.redo().status);
+    CHECK(tree(t.dir / "dst") == merged);
+    CHECK(!exists(t.dir / "in/d"));
+    // A skipped file stays where it was, and so does its folder.
+    writeFile(joinPath(t.dir.dir("in/d"), "a"), "second");
+    t.run(request(OpKind::Move, {t.dir / "in/d"}, t.dir / "dst", {{t.dir / "in/d/a", Policy::Skip}}));
+    CHECK_EQ(readFile(t.dir / "in/d/a"), "second");
+    CHECK_EQ(readFile(t.dir / "dst/d/a"), "a");
+}
+
+TEST(ops, two_sources_with_one_name_never_lose_either)
+{
+    for (const OpKind kind : {OpKind::Copy, OpKind::Move}) {
+        Rig t;
+        t.dir.dir("a");
+        t.dir.dir("b");
+        writeFile(t.dir / "a/n.txt", "A");
+        writeFile(t.dir / "b/n.txt", "B");
+        const std::string dst = t.dir.dir("dst");
+        const std::vector<std::string> both{t.dir / "a/n.txt", t.dir / "b/n.txt"};
+        CHECK_EQ(t.check(request(kind, both, dst)).collisions.size(), 1u);
+        t.run(request(kind, both, dst, {{both[1], Policy::Replace}}));
+        CHECK_EQ(readFile(dst + "/n.txt"), "A");
+        CHECK_EQ(readFile(dst + "/n (2).txt"), "B");
+    }
+}
+
+TEST(ops, refusals)
+{
+    Rig t;
+    t.dir.dir("d/inner");
+    writeFile(t.dir / "d/f", "data");
+    const auto before = tree(t.dir / "d");
+    for (const OpKind kind : {OpKind::Copy, OpKind::Move}) {
+        CHECK_EQ(why(t.run(request(kind, {t.dir / "d"}, t.dir / "d"))), Why::IntoItself);
+        CHECK_EQ(why(t.run(request(kind, {t.dir / "d"}, t.dir / "d/inner"))), Why::IntoItself);
+        CHECK_EQ(why(t.run(request(kind, {t.dir / "d"}, t.dir.path()))), Why::SameFile);
+        CHECK_EQ(why(t.run(request(kind, {t.dir / "d/f"}, t.dir / "d", {{t.dir / "d/f", Policy::Replace}}))), Why::SameFile);
+        CHECK_EQ(why(t.run(request(kind, {t.dir / "gone"}, t.dir / "d"))), Why::NotFound);
+        CHECK_EQ(why(t.run(request(kind, {t.dir / "d/f"}, t.dir / "no such folder"))), Why::NotFound);
+    }
+    CHECK(tree(t.dir / "d") == before);
+    CHECK(!t.ops.canUndo());
+    // Copying beside itself is how a duplicate is made.
+    t.run(request(OpKind::Copy, {t.dir / "d/f"}, t.dir / "d", {{t.dir / "d/f", Policy::KeepBoth}}));
+    CHECK_EQ(readFile(t.dir / "d/f (2)"), "data");
+}
+
+TEST(ops, rename)
+{
+    Rig t;
+    writeFile(t.dir / "a.txt", "a");
+    writeFile(t.dir / "b.txt", "b");
+    CHECK_EQ(why(t.run(renameTo(t.dir / "a.txt", "b.txt"))), Why::Exists);
+    CHECK_EQ(why(t.run(renameTo(t.dir / "a.txt", "x/y"))), Why::InvalidName);
+    CHECK_EQ(readFile(t.dir / "b.txt"), "b");
+    CHECK(t.run(renameTo(t.dir / "a.txt", "A.txt")).status);
+    CHECK_EQ(tree(t.dir.path()).count("A.txt"), 1u);
+    CHECK_EQ(tree(t.dir.path()).count("a.txt"), 0u);
+    CHECK(t.undo().status);
+    CHECK_EQ(tree(t.dir.path()).count("a.txt"), 1u);
+    CHECK(t.redo().status);
+    CHECK_EQ(tree(t.dir.path()).count("A.txt"), 1u);
+}
+
+TEST(ops, new_folder)
+{
+    Rig t;
+    CHECK_EQ(t.run(folder(t.dir.path(), "New folder")).items[0].to, t.dir / "New folder");
+    CHECK_EQ(t.run(folder(t.dir.path(), "New folder")).items[0].to, t.dir / "New folder (2)");
+    CHECK(t.undo().status);
+    CHECK(!exists(t.dir / "New folder (2)"));
+    CHECK(t.redo().status);
+    CHECK(exists(t.dir / "New folder (2)"));
+    writeFile(t.dir / "New folder (2)/x", "kept");
+    CHECK_EQ(why(t.undo()), Why::Changed);
+    CHECK_EQ(readFile(t.dir / "New folder (2)/x"), "kept");
+}
+
+TEST(ops, delete_forever)
+{
+    Rig t;
+    t.dir.dir("d/e/f");
+    for (int i = 0; i < 200; ++i)
+        writeFile(t.dir / ("d/e/" + std::to_string(i)), "x");
+    writeFile(t.dir / "stay", "s");
+    const OpResult r = t.run(request(OpKind::DeleteForever, {t.dir / "d", t.dir / "d/e", t.dir / "gone"}));
+    CHECK_EQ(r.problemCount, 1u);
+    CHECK(!exists(t.dir / "d"));
+    CHECK(exists(t.dir / "stay"));
+    CHECK(!t.ops.canUndo());
+}
+
+TEST(ops, undo_stack_holds_fifty_steps)
+{
+    Rig t;
+    for (int i = 0; i < 55; ++i)
+        t.run(folder(t.dir.path(), "n" + std::to_string(i)));
+    int undone = 0;
+    for (; t.ops.canUndo(); ++undone)
+        t.undo();
+    CHECK_EQ(undone, int(kUndoSteps));
+    CHECK(exists(t.dir / "n4") && !exists(t.dir / "n5"));
+    t.redo();
+    CHECK(t.ops.canRedo());
+    t.run(folder(t.dir.path(), "fresh"));
+    CHECK(!t.ops.canRedo()); // a new operation starts a new future
+}
+
+#ifndef _WIN32
+
+namespace {
+
+// A second volume, so that a move has to copy. In a mount namespace of its own, so that
+// nothing outside this process ever sees it.
+struct Mount {
+    Mount(const std::string &at, const char *options) : path(at)
+    {
+        static const bool isolated = ::unshare(CLONE_NEWNS) == 0
+            && ::mount("none", "/", nullptr, MS_REC | MS_PRIVATE, nullptr) == 0;
+        ok = isolated && ::mount("tmpfs", at.c_str(), "tmpfs", 0, options) == 0;
+        if (!ok)
+            test::skip("mounting needs root");
+    }
+    ~Mount()
+    {
+        if (ok)
+            ::umount2(path.c_str(), MNT_DETACH);
+    }
+    std::string path;
+    bool ok = false;
+};
+
+// Runs `body` as an ordinary user in a child process. False if it reported a failure.
+bool asUser(const std::function<void()> &body)
+{
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    if (child == 0) {
+        if (geteuid() == 0 && (setgid(65534) != 0 || setuid(65534) != 0))
+            _exit(3);
+        int code = 0;
+        try {
+            body();
+        } catch (...) {
+            code = 2;
+        }
+        std::fflush(nullptr);
+        _exit(code);
+    }
+    int status = 0;
+    waitpid(child, &status, 0);
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+#define USER_CHECK(c)                                                      \
+    do {                                                                   \
+        if (!(c)) {                                                        \
+            std::fprintf(stderr, "  %s:%d: %s\n", __FILE__, __LINE__, #c); \
+            throw test::Abort{};                                           \
+        }                                                                  \
+    } while (false)
+
+bool leftovers(const std::string &dir)
+{
+    for (const auto &[name, what] : tree(dir)) {
+        if (name.find(".qtx-") != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
+} // namespace
+
+TEST(ops, recycle_undo_redo)
+{
+    Rig t;
+    t.dir.dir("one");
+    t.dir.dir("two");
+    writeFile(t.dir / "one/a b%.txt", "1");
+    writeFile(t.dir / "two/a b%.txt", "2");
+    CHECK(t.run(request(OpKind::Recycle, {t.dir / "one/a b%.txt", t.dir / "two/a b%.txt"})).status);
+    CHECK_EQ(readFile(t.dir / "xdg/Trash/files/a b%.txt"), "1");
+    CHECK_EQ(readFile(t.dir / "xdg/Trash/files/a b%.txt.2"), "2");
+    const std::string info = readFile(t.dir / "xdg/Trash/info/a b%.txt.trashinfo");
+    CHECK(info.starts_with("[Trash Info]\nPath=" + t.dir.path() + "/one/a%20b%25.txt\nDeletionDate=20"));
+    CHECK(t.undo().status);
+    CHECK_EQ(readFile(t.dir / "one/a b%.txt"), "1");
+    CHECK_EQ(readFile(t.dir / "two/a b%.txt"), "2");
+    CHECK(tree(t.dir / "xdg/Trash/info").empty());
+    CHECK(t.redo().status);
+    CHECK(!exists(t.dir / "one/a b%.txt"));
+    writeFile(t.dir / "one/a b%.txt", "newer");
+    const OpResult u = t.undo();
+    CHECK_EQ(u.problemCount, 1u);
+    CHECK_EQ(u.problems[0].why, Why::Exists);
+    CHECK_EQ(readFile(t.dir / "one/a b%.txt"), "newer");
+    const std::string kept = u.problems[0].from;
+    CHECK_EQ(readFile(kept), "1"); // still recoverable
+    CHECK_EQ(why(t.run(request(OpKind::Recycle, {kept}))), Why::NoTrash);
+}
+
+TEST(ops, other_volumes_have_their_own_trash_and_are_roots)
+{
+    Rig t;
+    const Mount m(t.dir.dir("vol"), "size=4m,mode=1777");
+    if (!m.ok)
+        return;
+    t.dir.dir("vol/d");
+    writeFile(t.dir / "vol/d/f", "x");
+    CHECK(t.run(request(OpKind::Recycle, {t.dir / "vol/d"})).status);
+    const std::string trash = t.dir / ("vol/.Trash-" + std::to_string(geteuid()));
+    CHECK_EQ(readFile(trash + "/files/d/f"), "x");
+    CHECK(readFile(trash + "/info/d.trashinfo").find("\nPath=d\n") != std::string::npos);
+    CHECK(t.undo().status);
+    CHECK_EQ(readFile(t.dir / "vol/d/f"), "x");
+    for (const OpKind kind : {OpKind::DeleteForever, OpKind::Recycle})
+        CHECK_EQ(why(t.run(request(kind, {m.path}))), Why::IsRoot);
+    CHECK_EQ(readFile(t.dir / "vol/d/f"), "x");
+    // Deleting a folder must not reach through a mount point inside it.
+    const Mount inner(t.dir.dir("outer/inner"), "size=1m");
+    REQUIRE(inner.ok);
+    writeFile(t.dir / "outer/inner/precious", "p");
+    CHECK(!t.run(request(OpKind::DeleteForever, {t.dir / "outer"})).status);
+    CHECK_EQ(readFile(t.dir / "outer/inner/precious"), "p");
+}
+
+TEST(ops, no_trash_is_reported_and_nothing_is_deleted)
+{
+    Rig t;
+    const Mount m(t.dir.dir("vol"), "size=1m,mode=755");
+    if (!m.ok)
+        return;
+    const std::string d = t.dir.dir("vol/mine");
+    writeFile(d + "/f", "x");
+    chmod(t.dir.path().c_str(), 0755);
+    REQUIRE(chown(d.c_str(), 65534, 65534) == 0 && chown((d + "/f").c_str(), 65534, 65534) == 0);
+    CHECK(asUser([&] {
+        setenv("XDG_DATA_HOME", "/nonexistent", 1);
+        Ui ui;
+        FileOps ops(ui.poster());
+        bool done = false;
+        OpResult r;
+        ops.start(request(OpKind::Recycle, {d + "/f"}), nullptr, [&](OpResult x) { r = std::move(x); done = true; });
+        ui.wait(done);
+        USER_CHECK(why(r) == Why::NoTrash);
+        USER_CHECK(exists(d + "/f"));
+    }));
+}
+
+TEST(ops, metadata_links_and_special_files)
+{
+    Rig t;
+    const std::string d = t.dir.dir("src/ro");
+    writeFile(d + "/f", "read only");
+    REQUIRE(symlink("f", (d + "/good").c_str()) == 0);
+    REQUIRE(symlink("/nowhere", (d + "/dangling").c_str()) == 0);
+    REQUIRE(mkfifo((d + "/pipe").c_str(), 0600) == 0);
+    const timespec times[2] = {{1000, 0}, {1234567890, 123456789}};
+    REQUIRE(utimensat(AT_FDCWD, (d + "/f").c_str(), times, 0) == 0);
+    chmod((d + "/f").c_str(), 0440);
+    chmod(d.c_str(), 0550);
+    REQUIRE(utimensat(AT_FDCWD, d.c_str(), times, 0) == 0);
+    writeFile(t.dir / "src/sparse", "head");
+    REQUIRE(truncate((t.dir / "src/sparse").c_str(), 64 << 20) == 0);
+    const Mount m(t.dir.dir("vol"), "size=8m,mode=1777"); // less than the sparse file claims
+    const std::string dst = m.ok ? m.path : t.dir.dir("dst");
+    const auto before = tree(t.dir / "src");
+    CHECK(t.run(request(OpKind::Copy, {t.dir / "src"}, dst)).status);
+    CHECK(tree(dst + "/src") == before);
+    struct stat st;
+    REQUIRE(lstat((dst + "/src/ro/f").c_str(), &st) == 0);
+    CHECK_EQ(st.st_mode & 07777, 0440u);
+    CHECK_EQ(st.st_mtim.tv_sec, 1234567890);
+    CHECK_EQ(st.st_mtim.tv_nsec, 123456789);
+    REQUIRE(lstat((dst + "/src/ro").c_str(), &st) == 0);
+    CHECK_EQ(st.st_mode & 07777, 0550u);
+    CHECK_EQ(st.st_mtim.tv_sec, 1234567890);
+    REQUIRE(lstat((dst + "/src/sparse").c_str(), &st) == 0);
+    CHECK(st.st_blocks * 512 < 1 << 20);
+    CHECK(!leftovers(dst));
+}
+
+TEST(ops, links_cannot_hide_a_copy_into_itself)
+{
+    Rig t;
+    t.dir.dir("d/inner");
+    REQUIRE(symlink((t.dir / "d/inner").c_str(), (t.dir / "alias").c_str()) == 0);
+    REQUIRE(symlink(t.dir.path().c_str(), (t.dir / "up").c_str()) == 0);
+    for (const OpKind kind : {OpKind::Copy, OpKind::Move}) {
+        CHECK_EQ(why(t.run(request(kind, {t.dir / "d"}, t.dir / "alias"))), Why::IntoItself);
+        CHECK_EQ(why(t.run(request(kind, {t.dir / "d"}, t.dir / "up", {{t.dir / "d", Policy::Replace}}))), Why::SameFile);
+    }
+    // A link must not replace the file it points to.
+    writeFile(t.dir / "d/real", "data");
+    t.dir.dir("links");
+    REQUIRE(symlink("../d/real", (t.dir / "links/real").c_str()) == 0);
+    CHECK_EQ(why(t.run(request(OpKind::Copy, {t.dir / "links/real"}, t.dir / "d", {{t.dir / "links/real", Policy::Replace}}))), Why::SameFile);
+    CHECK_EQ(readFile(t.dir / "d/real"), "data");
+    // Two names of one file.
+    REQUIRE(link((t.dir / "d/real").c_str(), (t.dir / "real").c_str()) == 0);
+    CHECK(t.run(request(OpKind::Move, {t.dir / "real"}, t.dir / "d", {{t.dir / "real", Policy::Replace}})).status);
+    CHECK(!exists(t.dir / "real"));
+    CHECK_EQ(readFile(t.dir / "d/real"), "data");
+    // Deleting a link leaves its target alone.
+    CHECK(t.run(request(OpKind::DeleteForever, {t.dir / "alias"})).status);
+    CHECK(exists(t.dir / "d/inner"));
+}
+
+TEST(ops, move_across_volumes)
+{
+    Rig t;
+    const Mount m(t.dir.dir("vol"), "size=8m,mode=1777");
+    if (!m.ok)
+        return;
+    t.dir.dir("src/sub");
+    for (int i = 0; i < 100; ++i)
+        writeFile(t.dir / ("src/sub/" + std::to_string(i)), std::to_string(i));
+    const auto before = tree(t.dir / "src");
+    CHECK(t.run(request(OpKind::Move, {t.dir / "src"}, m.path)).status);
+    CHECK(!exists(t.dir / "src"));
+    CHECK(tree(m.path + "/src") == before);
+    CHECK(t.undo().status);
+    CHECK(tree(t.dir / "src") == before);
+    CHECK(!exists(m.path + "/src"));
+    CHECK(t.redo().status);
+    CHECK(tree(m.path + "/src") == before);
+}
+
+TEST(ops, full_disk_keeps_every_source)
+{
+    for (const OpKind kind : {OpKind::Copy, OpKind::Move}) {
+        Rig t;
+        const Mount m(t.dir.dir("vol"), "size=1m,mode=1777");
+        if (!m.ok)
+            return;
+        t.dir.dir("src");
+        for (int i = 0; i < 100; ++i)
+            writeFile(t.dir / ("src/" + std::to_string(i)), std::string(40000, char('a' + i % 26)));
+        writeFile(m.path + "/big", "the old version");
+        writeFile(t.dir / "big", std::string(3 << 20, 'n'));
+        const auto before = tree(t.dir / "src");
+        OpResult r = t.run(request(kind, {t.dir / "big"}, m.path, {{t.dir / "big", Policy::Replace}}));
+        CHECK_EQ(why(r), Why::NoSpace);
+        CHECK_EQ(readFile(m.path + "/big"), "the old version");
+        CHECK(exists(t.dir / "big"));
+        r = t.run(request(kind, {t.dir / "src"}, m.path));
+        CHECK(r.aborted);
+        REQUIRE(!r.problems.empty());
+        CHECK_EQ(r.problems[0].why, Why::NoSpace);
+        CHECK_EQ(r.problemCount + r.done, 101u);
+        CHECK(tree(t.dir / "src") == before);
+        for (const auto &[name, what] : tree(m.path + "/src"))
+            CHECK_EQ(what, before.at(name)); // whatever has its name is whole
+        CHECK(!leftovers(m.path));
+    }
+}
+
+TEST(ops, file_size_limit_is_an_error_not_a_crash)
+{
+    Rig t;
+    writeFile(t.dir / "big", std::string(2 << 20, 'x'));
+    const std::string dst = t.dir.dir("dst");
+    rlimit old{};
+    getrlimit(RLIMIT_FSIZE, &old);
+    const rlimit low{1 << 20, old.rlim_max};
+    setrlimit(RLIMIT_FSIZE, &low);
+    const OpResult r = t.run(request(OpKind::Copy, {t.dir / "big"}, dst));
+    setrlimit(RLIMIT_FSIZE, &old);
+    CHECK_EQ(why(r), Why::TooLarge);
+    CHECK(tree(dst).empty());
+}
+
+TEST(ops, cancel_midway)
+{
+    for (const OpKind kind : {OpKind::Copy, OpKind::Move}) {
+        Rig t;
+        const Mount m(t.dir.dir("vol"), "size=400m,mode=1777");
+        if (!m.ok)
+            return;
+        t.dir.dir("src");
+        for (int i = 0; i < 5; ++i)
+            writeFile(t.dir / ("src/" + std::to_string(i)), std::string(48 << 20, char('a' + i)));
+        bool done = false;
+        OpResult r;
+        CancelToken token;
+        token = t.ops.start(request(kind, {t.dir / "src"}, m.path),
+                            [&](OpProgress p) {
+                                if (p.bytesDone > 0)
+                                    token.cancel();
+                            },
+                            [&](OpResult x) { r = std::move(x); done = true; });
+        t.ui.wait(done);
+        if (!r.aborted) {
+            test::skip("finished before the cancel");
+            continue;
+        }
+        CHECK_EQ(r.problemCount, 0u);
+        CHECK_EQ(why(r), Why::Cancelled);
+        CHECK_EQ(r.originalsKept, kind == OpKind::Move);
+        for (int i = 0; i < 5; ++i) {
+            CHECK_EQ(std::filesystem::file_size(t.dir / ("src/" + std::to_string(i))), uintmax_t(48 << 20));
+            const std::string copy = m.path + "/src/" + std::to_string(i);
+            if (exists(copy))
+                CHECK_EQ(std::filesystem::file_size(copy), uintmax_t(48 << 20));
+        }
+        CHECK(!leftovers(m.path));
+        if (t.ops.canUndo())
+            CHECK(t.undo().status);
+        CHECK(!exists(m.path + "/src"));
+    }
+}
+
+TEST(ops, permission_errors_keep_the_source)
+{
+    Rig t;
+    const Mount m(t.dir.dir("vol"), "size=4m,mode=1777");
+    if (!m.ok)
+        return;
+    chmod(t.dir.path().c_str(), 0755);
+    const std::string home = t.dir.dir("home");
+    REQUIRE(chown(home.c_str(), 65534, 65534) == 0);
+    CHECK(asUser([&] {
+        setenv("XDG_DATA_HOME", (home + "/xdg").c_str(), 1);
+        std::filesystem::create_directories(home + "/src/locked");
+        std::filesystem::create_directories(home + "/readonly");
+        std::ofstream(home + "/src/open") << "open";
+        std::ofstream(home + "/src/secret") << "secret";
+        std::ofstream(home + "/src/locked/in") << "in";
+        chmod((home + "/src/secret").c_str(), 0);
+        chmod((home + "/src/locked").c_str(), 0500);
+        chmod((home + "/readonly").c_str(), 0500);
+        Ui ui;
+        FileOps ops(ui.poster());
+        const auto run = [&](OpRequest r) {
+            bool done = false;
+            OpResult out;
+            ops.start(std::move(r), nullptr, [&](OpResult x) { out = std::move(x); done = true; });
+            ui.wait(done);
+            return out;
+        };
+        OpResult r = run(request(OpKind::Copy, {home + "/src"}, home + "/readonly"));
+        USER_CHECK(r.problems.at(0).why == Why::AccessDenied);
+        r = run(request(OpKind::Move, {home + "/src"}, m.path));
+        // `secret` cannot be read and `locked/in` cannot be removed: both must still be there.
+        USER_CHECK(r.problemCount == 2);
+        USER_CHECK(r.problems[0].why == Why::AccessDenied);
+        USER_CHECK(exists(home + "/src/secret"));
+        USER_CHECK(readFile(home + "/src/locked/in") == "in");
+        USER_CHECK(!exists(home + "/src/open"));
+        USER_CHECK(readFile(m.path + "/src/open") == "open");
+        r = run(request(OpKind::DeleteForever, {home + "/src/locked"}));
+        USER_CHECK(r.problems.at(0).why == Why::AccessDenied);
+        USER_CHECK(exists(home + "/src/locked/in"));
+        chmod((home + "/src/locked").c_str(), 0700);
+    }));
+}
+
+TEST(ops, long_and_odd_names)
+{
+    Rig t;
+    std::string longUtf;
+    while (longUtf.size() + 3 <= 251)
+        longUtf += "\xE6\x97\xA5";
+    t.dir.dir("src");
+    for (const std::string &n : {std::string(255, 'n'), std::string("\xC3\xA9\xE6\x97\xA5"), longUtf + ".txt",
+                                 std::string("line\nbreak"), std::string(" space "), std::string("-rf"),
+                                 std::string("*?\"<>|:\\"), std::string("bad\xFFutf")})
+        writeFile(t.dir / "src" + "/" + n, n);
+    const auto before = tree(t.dir / "src");
+    CHECK_EQ(before.size(), 8u);
+    const std::string dst = t.dir.dir("dst");
+    CHECK(t.run(request(OpKind::Copy, {t.dir / "src"}, dst)).status);
+    CHECK(tree(dst + "/src") == before);
+    std::vector<std::string> sources;
+    std::vector<Choice> both;
+    for (const auto &[name, what] : before) {
+        sources.push_back(t.dir / "src" + "/" + name);
+        both.push_back({sources.back(), Policy::KeepBoth});
+    }
+    CHECK(t.run(request(OpKind::Copy, sources, dst + "/src", both)).status);
+    CHECK_EQ(tree(dst + "/src").size(), before.size() * 2);
+    CHECK(t.run(request(OpKind::Recycle, sources)).status);
+    CHECK(t.undo().status);
+    CHECK(tree(t.dir / "src") == before);
+}
+
+TEST(ops, paths_beyond_path_max)
+{
+    Rig t;
+    const std::string deep = t.dir.dir("deep"), dst = t.dir.dir("dst");
+    int fd = open(deep.c_str(), O_RDONLY | O_DIRECTORY);
+    const std::string part(200, 'd');
+    for (int i = 0; i < 30; ++i) {
+        mkdirat(fd, part.c_str(), 0755);
+        const int next = openat(fd, part.c_str(), O_RDONLY | O_DIRECTORY);
+        REQUIRE(next >= 0);
+        close(fd);
+        fd = next;
+    }
+    close(fd);
+    const OpResult r = t.run(request(OpKind::Copy, {deep}, dst));
+    CHECK(r.status);
+    CHECK_EQ(r.done, 31u);
+    CHECK_EQ(t.run(request(OpKind::DeleteForever, {deep, dst + "/deep"})).done, 62u);
+    CHECK(!exists(deep));
+}
+
+TEST(ops, what_appears_in_a_source_during_a_move_is_kept)
+{
+    Rig t;
+    const Mount m(t.dir.dir("vol"), "size=400m,mode=1777");
+    if (!m.ok)
+        return;
+    t.dir.dir("src");
+    for (int i = 0; i < 4; ++i)
+        writeFile(t.dir / ("src/" + std::to_string(i)), std::string(80 << 20, 'a'));
+    bool done = false, touched = false;
+    OpResult r;
+    t.ops.start(request(OpKind::Move, {t.dir / "src"}, m.path),
+                [&](OpProgress p) {
+                    if (p.bytesDone > 0 && !touched) {
+                        touched = true;
+                        writeFile(t.dir / "src/late", "written during the move");
+                    }
+                },
+                [&](OpResult x) { r = std::move(x); done = true; });
+    t.ui.wait(done);
+    if (!touched)
+        return test::skip("too fast to interfere");
+    CHECK_EQ(readFile(t.dir / "src/late"), "written during the move");
+    CHECK_EQ(why(r), Why::Changed);
+}
+
+#endif // !_WIN32

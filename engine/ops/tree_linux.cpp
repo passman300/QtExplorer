@@ -779,6 +779,8 @@ void copyTrees(Work &w, std::vector<Action> &actions, bool move)
         }
         w.steps.push_back(std::move(s));
     }
+    const timespec now{};
+    while (sigtimedwait(&blocked, nullptr, &now) > 0) {} // else unblocking would deliver it
     pthread_sigmask(SIG_SETMASK, &before, nullptr);
 }
 
