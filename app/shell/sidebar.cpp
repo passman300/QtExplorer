@@ -529,7 +529,7 @@ void Sidebar::dropEvent(QDropEvent *e)
     }
     QStringList paths;
     for (const QUrl &url : e->mimeData()->urls())
-        paths.append(url.toLocalFile());
+        paths.append(localPathOf(url));
     e->setDropAction(Qt::CopyAction); // nothing leaves the source
     ctx_.jobs().run(qtx::Lane::Io, {}, [me = QPointer(this), paths, jobs = &ctx_.jobs()](const qtx::CancelToken &token) {
         QStringList folders;

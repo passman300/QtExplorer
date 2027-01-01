@@ -47,6 +47,17 @@ MediaPlugin *loadMediaPlugin()
     return g_plugin;
 }
 
+// Some versions of the type list, like the one in Qt for Windows, spell the name out:
+// "Joint Photographic Experts Group".
+QString describe(const QMimeType &type)
+{
+    const QString name = type.name();
+    const QString format = name.section(u'/', 1).section(u'+', 0, 0);
+    if (name.startsWith(QLatin1String("image/")) && format.size() <= 5 && !format.contains(u'.') && !format.contains(u'-'))
+        return QCoreApplication::translate("PreviewPane", "%1 image").arg(format.toUpper());
+    return type.comment();
+}
+
 // Taking a long document apart costs as much as building it, so a worker does that too.
 struct DeleteElsewhere {
     void operator()(QTextDocument *d) const
@@ -128,7 +139,7 @@ PreviewContent loadPreview(const PreviewRequest &request, const qtx::CancelToken
     const QString ext = QFileInfo(request.path).suffix().toLower();
     const Tok group = typeToken(ext);
     const QMimeDatabase mimes;
-    out.type = mimes.mimeTypeForFile(request.path, QMimeDatabase::MatchExtension).comment();
+    out.type = describe(mimes.mimeTypeForFile(request.path, QMimeDatabase::MatchExtension));
     if (request.attrs & qtx::kCloudOnly)
         return done(Kind::OnlineOnly);
 
@@ -204,7 +215,7 @@ PreviewContent loadPreview(const PreviewRequest &request, const qtx::CancelToken
         return out;
     const bool truncated = bytes.size() == kTextBytes && !file->atEnd();
     if (const QMimeType sniffed = mimes.mimeTypeForData(bytes.left(4096)); out.type.isEmpty() || ext.isEmpty())
-        out.type = sniffed.comment();
+        out.type = describe(sniffed);
     const std::optional<QString> text = isOpaqueText(ext) ? std::nullopt : decodeText(bytes, truncated);
     if (!text)
         return done(Kind::Unsupported);

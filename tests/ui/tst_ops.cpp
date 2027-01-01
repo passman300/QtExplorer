@@ -213,14 +213,8 @@ private Q_SLOTS:
         QVERIFY(settled());
         QCOMPARE(message.last()[0].toString(), u"Deleted 2 items"_s);
         QVERIFY(!QFile::exists(at(u"a"_s)));
-#ifdef Q_OS_WIN // the Recycle Bin itself is the way back, so no undo may be offered
-        QVERIFY(!message.last()[1].toBool() && !ops_->canUndo());
-        write(u"a"_s, "1");
-        write(u"b"_s, "2");
-#else
         ops_->undo();
         QVERIFY(settled());
-#endif
         QCOMPARE(read(u"a"_s) + read(u"b"_s), QByteArray("12"));
 
         ops_->deleteForever({at(u"a"_s)});

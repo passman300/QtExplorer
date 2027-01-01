@@ -7,6 +7,7 @@
 #include <QDateTime>
 #include <QHash>
 #include <QLocale>
+#include <QUrl>
 
 using namespace Qt::StringLiterals;
 
@@ -104,6 +105,15 @@ QString formatCount(quint64 n) { return QLocale().toString(qulonglong(n)); }
 QString plural(quint64 n, const char *one, const char *many)
 {
     return formatCount(n) + u' ' + QLatin1StringView(n == 1 ? one : many);
+}
+
+QString localPathOf(const QUrl &url)
+{
+#ifdef Q_OS_WIN // Qt says C:/x
+    return url.isLocalFile() ? toQString(qtx::normalizePath(toNative(url.toLocalFile()))) : QString();
+#else
+    return url.toLocalFile();
+#endif
 }
 
 QString typeText(QStringView extension, quint16 attrs)

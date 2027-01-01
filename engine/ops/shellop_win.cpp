@@ -192,18 +192,12 @@ private:
     HRESULT after(const std::string &path, HRESULT hr, IShellItem *made)
     {
         const auto known = index_.find(pathKey(path));
-        bool done = reallyDone(hr);
+        const bool done = reallyDone(hr);
         if (known != index_.end()) {
             ShellItem &item = items_[known->second];
-            // A folder that a cancel has left half done is reported as a success.
-            const bool cut = done && w_.token.cancelled()
-                && (verb_ == Verb::Copy ? lookup(item.from).isDir
-                    : verb_ == Verb::Move || verb_ == Verb::Recycle || verb_ == Verb::Delete ? lookup(item.from).exists
-                                                                                            : false);
-            done = done && !cut;
             item.done = done;
-            item.why = done ? Why::None : cut ? Why::Cancelled : whyOfResult(hr);
-            item.status = cut ? Status{} : statusOf(hr);
+            item.why = done ? Why::None : whyOfResult(hr);
+            item.status = statusOf(hr);
             item.created = pathOf(made);
         } else if (!done && whyOfResult(hr) != Why::Cancelled) {
             w_.problem(path, {}, whyOfResult(hr), statusOf(hr));
@@ -343,6 +337,19 @@ void runShell(Work &w, Verb verb, std::vector<ShellItem> &items, void *ownerWind
         op->GetAnyOperationsAborted(&aborted);
         if (aborted && !sink.wouldNuke)
             w.cutShort = true;
+        // The shell reports a folder as done when it begins with it. After a cancel, the
+        // last one it began with is most likely incomplete.
+        for (size_t i = items.size(); aborted && i-- > 0;) {
+            ShellItem &item = items[i];
+            if (!item.done)
+                continue;
+            const Info from = lookup(item.from);
+            if (verb == Verb::Copy ? from.isDir : verb != Verb::NewFolder && verb != Verb::Rename && from.exists) {
+                item.done = false;
+                item.why = Why::Cancelled;
+            }
+            break;
+        }
         for (ShellItem &item : items) {
             if (item.done || item.why != Why::Cancelled)
                 continue;

@@ -1,5 +1,6 @@
 #include "view/fileview.h"
 
+#include "core/os.h"
 #include "core/utf.h"
 #include "theme/icons.h"
 #include "view/format.h"
@@ -668,13 +669,13 @@ Qt::DropAction FileView::dropAction(const QDropEvent &e, const QString &dest, co
     if (modifiers & Qt::ShiftModifier)
         action = Qt::MoveAction;
     else if (!(modifiers & Qt::ControlModifier) && hooks.sameVolume && !urls.isEmpty())
-        action = hooks.sameVolume(urls.first().toLocalFile(), dest) ? Qt::MoveAction : Qt::CopyAction;
+        action = hooks.sameVolume(localPathOf(urls.first()), dest) ? Qt::MoveAction : Qt::CopyAction;
     if (!(e.possibleActions() & action))
         action = e.possibleActions() & Qt::CopyAction ? Qt::CopyAction : Qt::IgnoreAction;
     // Moving into the same folder does nothing, and a folder cannot go into itself.
     for (const QUrl &url : urls) {
-        const QString path = url.toLocalFile();
-        if (path.isEmpty() || path == dest || dest.startsWith(path + QLatin1Char(path.contains(u'\\') ? '\\' : '/'))
+        const QString path = localPathOf(url);
+        if (path.isEmpty() || path == dest || dest.startsWith(path + QLatin1Char(qtx::kSeparator))
             || (action == Qt::MoveAction && parentOf(path) == dest))
             return Qt::IgnoreAction;
     }

@@ -9,21 +9,16 @@
 #include <filesystem>
 #include <thread>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace test {
 
 namespace {
 
 std::atomic<int> failures{0};
 std::atomic<int> skipped{0};
-
-std::filesystem::path native(const std::string &path)
-{
-#ifdef _WIN32
-    return std::filesystem::path(qtx::widePath(path));
-#else
-    return std::filesystem::path(path);
-#endif
-}
 
 } // namespace
 
@@ -109,11 +104,44 @@ std::string readFile(const std::string &path)
     return out;
 }
 
+#ifdef _WIN32
+// The libraries differ in what they make of read-only files, links and \\?\ paths.
+void removeTree(const std::string &path)
+{
+    const std::wstring wide = qtx::widePath(path);
+    const DWORD attrs = GetFileAttributesW(wide.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES)
+        return;
+    if (attrs & FILE_ATTRIBUTE_READONLY)
+        SetFileAttributesW(wide.c_str(), FILE_ATTRIBUTE_NORMAL);
+    if (!(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        DeleteFileW(wide.c_str());
+        return;
+    }
+    if (!(attrs & FILE_ATTRIBUTE_REPARSE_POINT)) { // never through a link
+        WIN32_FIND_DATAW d;
+        const HANDLE find = FindFirstFileW((wide + L"\\*").c_str(), &d);
+        if (find != INVALID_HANDLE_VALUE) {
+            std::vector<std::string> names;
+            do
+                names.push_back(qtx::toWtf8(reinterpret_cast<const char16_t *>(d.cFileName)));
+            while (FindNextFileW(find, &d));
+            FindClose(find);
+            for (const std::string &name : names) {
+                if (name != "." && name != "..")
+                    removeTree(qtx::joinPath(path, name));
+            }
+        }
+    }
+    RemoveDirectoryW(wide.c_str());
+}
+#else
 void removeTree(const std::string &path)
 {
     std::error_code ignored;
-    std::filesystem::remove_all(native(path), ignored);
+    std::filesystem::remove_all(path, ignored);
 }
+#endif
 
 bool waitFor(const std::function<bool()> &done, std::chrono::milliseconds limit)
 {
@@ -131,6 +159,7 @@ bool waitFor(const std::function<bool()> &done, std::chrono::milliseconds limit)
 // Usage: qtx_engine_tests [suite | suite.name]...
 int main(int argc, char **argv)
 {
+    std::setvbuf(stdout, nullptr, _IONBF, 0); // so that a timeout still shows how far it came
     int ran = 0, failed = 0;
     for (const test::Case &c : test::cases()) {
         const std::string full = std::string(c.suite) + "." + c.name;

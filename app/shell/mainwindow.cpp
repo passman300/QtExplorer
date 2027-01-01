@@ -541,10 +541,12 @@ void MainWindow::connectPage(FolderPage *p)
             commands_->refresh();
         }
     });
-    connect(&p->controller(), &TabController::published, this, [=, this](const FolderSnapshot &s, bool newFolder) {
-        // "Show hidden items" on an empty page changes the tab directly.
-        if (isCurrent() && s.view->spec.showHidden != ctx_.settings.showHidden && !newFolder)
-            setShowHidden(s.view->spec.showHidden);
+    connect(&p->controller(), &TabController::published, this, [=, this](const FolderSnapshot &, bool newFolder) {
+        // "Show hidden items" on an empty page changes the tab directly. What is published may
+        // be older than the last choice, so ask for that one.
+        const bool shown = p->controller().spec().showHidden;
+        if (isCurrent() && shown != ctx_.settings.showHidden && !newFolder)
+            setShowHidden(shown);
     });
     FileView *v = &p->view();
     connect(v, &FileView::activated, this, [=, this](int index, Qt::KeyboardModifiers modifiers) { if (isCurrent()) activateItem(index, modifiers); });

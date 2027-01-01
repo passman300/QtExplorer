@@ -5,6 +5,7 @@
 #include "ops/fileops.h"
 #include "ops/ops_p.h"
 
+#include <algorithm>
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
@@ -143,8 +144,9 @@ std::map<std::string, std::string> tree(const std::string &root)
         return out;
     const std::filesystem::path top = native(root);
     for (const auto &e : std::filesystem::recursive_directory_iterator(top)) {
-#ifdef _WIN32
-        const std::string key = toWtf8(e.path().lexically_relative(top).generic_u16string());
+#ifdef _WIN32 // by hand: libstdc++ cannot do this with such paths
+        std::string key = toWtf8(e.path().u16string().substr(top.u16string().size() + 1));
+        std::replace(key.begin(), key.end(), '\\', '/');
 #else
         const std::string key = e.path().lexically_relative(top).string(); // odd bytes as they are
 #endif
@@ -913,10 +915,30 @@ TEST(ops, real_recycle)
     CHECK_EQ(readFile(r.items[0].to), "picture");
     CHECK_EQ(readFile(joinPath(r.items[1].to, "sub\\a")), "inside");
     CHECK_EQ(readFile(r.items[2].to), "ro");
-    CHECK(!t.ops.canUndo());
-    SetFileAttributesW(widePath(r.items[2].to).c_str(), FILE_ATTRIBUTE_NORMAL);
-    for (size_t i = 0; i < 3; ++i)
-        purge(r.items[i].to);
+    // And back again, with its mark, and the bin forgets it.
+    REQUIRE(t.ops.canUndo());
+    CHECK(t.undo().status);
+    CHECK_EQ(readFile(t.dir / "\u5199\u771f \u00dc.txt"), "picture");
+    CHECK_EQ(readFile(t.dir / "folder/sub/a"), "inside");
+    CHECK_EQ(readFile(t.dir / "readonly"), "ro");
+    CHECK(GetFileAttributesW(widePath(t.dir / "readonly").c_str()) & FILE_ATTRIBUTE_READONLY);
+    for (size_t i = 0; i < 3; ++i) {
+        CHECK(!exists(r.items[i].to));
+        CHECK(!exists(joinPath(parentPath(r.items[i].to), "$I" + ops::baseName(r.items[i].to).substr(2))));
+    }
+    const OpResult again = t.redo();
+    CHECK(again.status);
+    CHECK_EQ(tree(t.dir.path()).size(), 1u);
+    writeFile(t.dir / "folder", "taken"); // the old place of one of them
+    const OpResult back = t.undo();
+    CHECK_EQ(back.problemCount, 1u);
+    CHECK_EQ(readFile(t.dir / "folder"), "taken");
+    CHECK_EQ(readFile(t.dir / "\u5199\u771f \u00dc.txt"), "picture");
+    SetFileAttributesW(widePath(t.dir / "readonly").c_str(), FILE_ATTRIBUTE_NORMAL);
+    for (const OpItem &item : again.items) {
+        if (item.from.ends_with("folder"))
+            purge(item.to);
+    }
 }
 
 TEST(ops, real_progress_and_folder_case)

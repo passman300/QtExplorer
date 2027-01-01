@@ -304,6 +304,49 @@ void transfer(Work &w, Plan plan, bool move, void *owner)
 
 namespace {
 
+// An item in the bin is C:\$Recycle.Bin\<user>\$Rxxxxxx.txt, beside a small $Ixxxxxx.txt
+// that says where it came from. Empty for any other path.
+std::string binRecord(const std::string &path)
+{
+    const std::string name = baseName(path);
+    return name.starts_with("$R") && foldCase(path).find("\\$recycle.bin\\") != std::string::npos
+        ? joinPath(parentPath(path), "$I" + name.substr(2))
+        : std::string();
+}
+
+void binned(Work &w, const ShellItem &s, size_t item)
+{
+    if (!s.done || binRecord(s.created).empty())
+        return;
+    w.result.items[item].to = s.created;
+    if (const Info there = lookup(s.created); there.exists)
+        w.steps.push_back({.kind = StepKind::Trashed, .from = s.from, .to = s.created, .dev = there.dev, .ino = there.ino});
+}
+
+Why identity(const Step &s, Status &status)
+{
+    const Info info = lookup(s.to);
+    status = info.status;
+    return !info.exists ? whyOf(info.status) : s.ino && (info.ino != s.ino || info.dev != s.dev) ? Why::Changed : Why::None;
+}
+
+void restore(Work &w, const Step &s)
+{
+    const size_t item = addItem(w, s.to, s.from);
+    Status status;
+    if (const Why why = identity(s, status); why != Why::None)
+        return fail(w, item, why, status);
+    // Without MOVEFILE_REPLACE_EXISTING, so whatever took the old place stays.
+    if (!MoveFileExW(widePath(s.to).c_str(), widePath(s.from).c_str(), 0)) {
+        status = lastOsStatus();
+        return fail(w, item, whyOf(status), status);
+    }
+    if (const std::string record = binRecord(s.to); !record.empty())
+        removeFile(record);
+    w.addDone(1);
+    w.steps.push_back({.kind = StepKind::Restored, .from = s.to, .to = s.from, .dev = s.dev, .ino = s.ino});
+}
+
 void removeAll(Work &w, const OpRequest &request, bool forever)
 {
     std::vector<ShellItem> items;
@@ -334,14 +377,13 @@ void removeAll(Work &w, const OpRequest &request, bool forever)
         runShell(w, forever ? Verb::Delete : Verb::Recycle, items, request.ownerWindow);
     for (size_t i = 0; i < items.size(); ++i) {
         if (!forever)
-            w.result.items[index[i]].to = items[i].created;
+            binned(w, items[i], index[i]);
         report(w, items[i], index[i]);
     }
 }
 
 } // namespace
 
-// No steps: whether the bin's contents can be put back by us is unproven on real Windows.
 void recycle(Work &w, const OpRequest &request) { removeAll(w, request, false); }
 void deleteForever(Work &w, const OpRequest &request) { removeAll(w, request, true); }
 
@@ -508,9 +550,41 @@ void revert(Work &w, std::vector<Step> &steps, void *owner)
                     fail(w, item, whyOf(lastOsStatus()), lastOsStatus());
             }
             break;
-        case StepKind::Trashed: // never recorded here
-        case StepKind::Restored:
+        case StepKind::Trashed:
+            w.itemsTotal += run.size();
+            for (size_t i = 0; i < run.size(); ++i) {
+                if (w.stopped()) { // the rest stays on the stack
+                    steps.insert(steps.end(), run.rbegin(), run.rend() - ptrdiff_t(i));
+                    return;
+                }
+                restore(w, run[i]);
+            }
             break;
+        case StepKind::Restored: {
+            std::vector<ShellItem> items;
+            std::vector<size_t> index;
+            std::vector<Step> tried;
+            w.itemsTotal += run.size();
+            for (Step &s : run) {
+                const size_t item = addItem(w, s.to, {});
+                Status status;
+                if (const Why why = identity(s, status); why != Why::None) {
+                    fail(w, item, why, status);
+                    continue;
+                }
+                items.push_back({.from = s.to, .to = {}, .status = {}, .created = {}});
+                index.push_back(item);
+                tried.push_back(std::move(s));
+            }
+            runShell(w, Verb::Recycle, items, owner);
+            for (size_t i = items.size(); i-- > 0;) {
+                binned(w, items[i], index[i]);
+                report(w, items[i], index[i]);
+                if (items[i].why == Why::Cancelled)
+                    steps.push_back(std::move(tried[i]));
+            }
+            break;
+        }
         }
     }
 }

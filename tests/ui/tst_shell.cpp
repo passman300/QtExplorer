@@ -22,6 +22,10 @@
 #include <atomic>
 #include <thread>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 using namespace Qt::StringLiterals;
 
 namespace {
@@ -254,6 +258,9 @@ private Q_SLOTS:
         Shell s;
         QDir(s.root).mkpath(u"h"_s);
         writeFile(s.at(u"h/.one"_s), 1);
+#ifdef Q_OS_WIN // there, a mark hides a file, not its name
+        QVERIFY(::SetFileAttributesW(reinterpret_cast<const wchar_t *>(s.at(u"h/.one"_s).utf16()), FILE_ATTRIBUTE_HIDDEN));
+#endif
         QVERIFY(s.open(s.at(u"h"_s)));
         QCOMPARE(s.window->page().state().content().title, u"Only hidden items here"_s);
         auto *show = s.window->page().findChild<QPushButton *>();
@@ -490,6 +497,13 @@ private Q_SLOTS:
         effect[u"theme.light"_s] = [] { return Theme::instance().mode() == Theme::Mode::Light; };
         effect[u"theme.dark"_s] = [] { return Theme::instance().mode() == Theme::Mode::Dark; };
         effect[u"terminal"_s] = {}; // would start a program
+#ifdef Q_OS_WIN
+        effect[u"openWith"_s] = {}; // would open a dialog of Windows
+        effect[u"properties"_s] = [] {
+            const HWND sheet = FindWindowW(nullptr, L"two Properties");
+            return sheet && PostMessageW(sheet, WM_CLOSE, 0, 0);
+        };
+#endif
 
         const QString two = s.at(u"one/two"_s);
         const auto exists = [&](const QString &name) { return QFileInfo::exists(one + name); };
