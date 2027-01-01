@@ -1,5 +1,6 @@
 #pragma once
 
+#include "shell/scoped.h"
 #include "shell/statepanel.h"
 #include "shell/tabcontroller.h"
 #include "view/fileview.h"
@@ -46,6 +47,7 @@ private:
     void fail(const QString &path, const qtx::Status &);
     void updateState();
     void tryReveal();
+    void endReveal();
     void select(IndexRanges found, int first);
     void showWidget(QWidget *); // takes the focus along
 
@@ -57,7 +59,8 @@ private:
     QStackedLayout *stack_;
     QString later_;
     QStringList reveal_; // what is still to be selected, the current one first
-    qtx::CancelToken matching_; // looks for many names away from the UI thread
+    ScopedToken matchToken_; // looks for many names away from the UI thread
+    bool matching_ = false, lastMatch_ = false; // nothing more will appear after the last
     bool revealRename_ = false, revealed_ = false, selecting_ = false;
     QElapsedTimer openClock_, revealClock_;
     bool opening_ = false, complete_ = false;

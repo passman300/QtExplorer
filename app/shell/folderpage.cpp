@@ -45,7 +45,7 @@ FolderPage::FolderPage(AppContext &ctx, const qtx::ViewSpec &spec, std::shared_p
         const int current = view_->current();
         if (view_->snapshot().view && !showsState())
             controller_->rememberPlace(current >= 0 && view_->isSelected(current) ? view_->nameAt(current) : QString(), view_->verticalScrollBar()->value());
-        reveal_.clear();
+        endReveal();
         openClock_.start();
         opening_ = true;
         complete_ = false;
@@ -55,7 +55,8 @@ FolderPage::FolderPage(AppContext &ctx, const qtx::ViewSpec &spec, std::shared_p
     connect(controller_, &TabController::failed, this, &FolderPage::fail);
     connect(controller_, &TabController::finished, this, [this](const qtx::Status &status) {
         complete_ = true;
-        if (revealed_)
+        lastMatch_ = matching_;
+        if (revealed_ && !matching_)
             reveal_.clear(); // what is not here now was not meant to stay
         strip_->setVisible(!status);
         if (!status) {
@@ -82,7 +83,7 @@ FolderPage::FolderPage(AppContext &ctx, const qtx::ViewSpec &spec, std::shared_p
     });
     connect(view_, &FileView::selectionChanged, this, [this] {
         if (revealed_ && !selecting_)
-            reveal_.clear(); // the user has chosen something else
+            endReveal(); // the user has chosen something else
     });
     connect(state_, &StatePanel::contextMenuRequested, this, &FolderPage::backgroundMenuRequested);
 }
@@ -212,7 +213,7 @@ void FolderPage::reveal(const QString &name, bool rename)
 void FolderPage::reveal(const QStringList &names)
 {
     reveal_ = names;
-    revealRename_ = revealed_ = false;
+    revealRename_ = revealed_ = lastMatch_ = false;
     revealClock_.start();
     tryReveal();
 }
@@ -239,11 +240,12 @@ IndexRanges rowsOf(const QStringList &names, const qtx::DirView &view)
 
 void FolderPage::tryReveal()
 {
-    matching_.cancel();
     if (reveal_.isEmpty())
         return;
     if (revealClock_.elapsed() > kRevealMs)
-        return reveal_.clear();
+        return endReveal();
+    matchToken_.renew();
+    matching_ = false;
     const int first = view_->indexOfName(reveal_.first());
     if (first < 0)
         return;
@@ -261,12 +263,14 @@ void FolderPage::tryReveal()
     const auto view = view_->snapshot().view;
     if (reveal_.size() <= kFewNames)
         return select(rowsOf(reveal_, *view), first);
-    matching_ = {};
+    matching_ = true;
     auto &jobs = ctx_.jobs();
-    jobs.run(qtx::Lane::Cpu, matching_, [this, names = reveal_, view, first, &jobs](const qtx::CancelToken &token) {
+    jobs.run(qtx::Lane::Cpu, matchToken_.renew(), [this, names = reveal_, view, first, &jobs](const qtx::CancelToken &token) {
         jobs.post(token, [this, view, first, found = rowsOf(names, *view)] {
-            if (view_->snapshot().view == view)
-                select(found, first);
+            matching_ = false; // another view has begun anew already
+            select(found, first);
+            if (lastMatch_)
+                reveal_.clear();
         });
     });
 }
@@ -278,4 +282,11 @@ void FolderPage::select(IndexRanges found, int first)
     view_->setSelection(std::move(found), first);
     if (all) // otherwise the folder is still being read; see finished
         reveal_.clear();
+}
+
+void FolderPage::endReveal()
+{
+    matchToken_.renew();
+    matching_ = false;
+    reveal_.clear();
 }

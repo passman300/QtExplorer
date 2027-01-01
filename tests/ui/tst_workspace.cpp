@@ -465,6 +465,21 @@ private Q_SLOTS:
         QVERIFY(timed("cut", [&] { press(Qt::Key_X, Qt::ControlModifier); }, [&] { return all().ops().isCut(window().view().pathAt(0)); }));
         QVERIFY(timed("recycle", [&] { press(Qt::Key_Delete); }, [&] { return idle() && window().view().count() == 0; }));
         QVERIFY(timed("undo", [&] { press(Qt::Key_Z, Qt::ControlModifier); }, [&] { return idle() && window().selectionCount() == kCount; }));
+        // A click wins over names that are still being looked for, and a closed tab ends that.
+        auto &page = window().page();
+        QStringList names;
+        for (int i = 0; i < kCount; ++i)
+            names.append(window().view().nameAt(i));
+        page.reveal(names);
+        window().view().setCurrent(5);
+        QTest::qWait(300);
+        QCOMPARE(window().selectionCount(), 1);
+        window().openInNewTab(shell_->root, false);
+        QPointer<FolderPage> gone = &page;
+        page.reveal(names);
+        window().commands().run(u"closeTab"_s);
+        QTRY_VERIFY(!gone);
+        QTest::qWait(300);
     }
 
     void clipboardIsReadOnlyWhenItChanges()
