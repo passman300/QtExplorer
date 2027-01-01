@@ -144,24 +144,22 @@ void TabController::list(bool relist)
     listingNow_ = true;
     changedAgain_ = false;
     clock_.start();
-    const bool watch = !relist || !watching_;
-    // A watcher must exist before the folder is read, or a change in between is missed.
-    const qtx::CancelToken watchToken = watch ? watchToken_.renew() : watchToken_;
-    if (watch && watcher_) {
+    // A watcher must exist before the folder is read, or a change in between is missed. A new
+    // one each time: the old one may watch a folder that was deleted and made again since.
+    const qtx::CancelToken watchToken = watchToken_.renew();
+    if (watcher_) {
         watching_ = false;
         ctx_.jobs().run(qtx::Lane::Io, {}, [w = std::exchange(watcher_, nullptr)](const qtx::CancelToken &) mutable { w.reset(); });
     }
     ctx_.jobs().run(qtx::Lane::Io, listToken_.renew(),
                     [=, this, jobs = &ctx_.jobs(), lister = ctx_.lister(), live = live_, before = relist ? shown_.view : qtx::ViewPtr(),
                      oldSizes = relist && shown_.view && shown_.view->listing == listing_ ? sizes_ : nullptr](const qtx::CancelToken &token) {
-        if (watch) {
-            auto watcher = std::make_shared<qtx::DirWatcher>(path, [=, this] { jobs->post(watchToken, [this] { folderChanged(); }); });
-            const bool works = bool(watcher->status());
-            jobs->post(watchToken, [this, watcher, works] {
-                watcher_ = watcher;
-                watching_ = works;
-            });
-        }
+        auto watcher = std::make_shared<qtx::DirWatcher>(path, [=, this] { jobs->post(watchToken, [this] { folderChanged(); }); });
+        const bool works = bool(watcher->status());
+        jobs->post(watchToken, [this, watcher = std::move(watcher), works] {
+            watcher_ = watcher;
+            watching_ = works;
+        });
         qtx::ViewPtr from = before;
         lister(path, token, [&](qtx::ListEvent event) {
             // Reading again shows nothing until it is complete, or a big folder would shrink

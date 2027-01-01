@@ -220,6 +220,22 @@ private Q_SLOTS:
         QVERIFY(s.settled(s.root));
     }
 
+    void aFolderThatIsMadeAgainIsWatched()
+    {
+        Shell s;
+        QDir(s.root).mkdir(u"again"_s);
+        QVERIFY(s.open(s.at(u"again"_s)));
+        QTRY_VERIFY(s.window->page().controller().isWatching());
+        QSignalSpy read(&s.window->page().controller(), &TabController::finished);
+        QDir(s.root).rmdir(u"again"_s);
+        QDir(s.root).mkdir(u"again"_s);
+        QTRY_VERIFY(read.count() > 0);
+        QTRY_VERIFY(s.window->page().controller().isWatching());
+        QTest::qWait(300); // what the change itself set off is over
+        writeFile(s.at(u"again/one"_s), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(s.window->view().count(), 1, 2000);
+    }
+
     void failures_data()
     {
         QTest::addColumn<int>("error");
