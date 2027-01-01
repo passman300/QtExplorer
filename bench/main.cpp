@@ -30,7 +30,7 @@ constexpr char kUsage[] =
     "  all          everything above\n"
 #ifdef _WIN32
     "  mft DRIVE    read the file table of an NTFS drive; asks for permission each time\n"
-    "  floor        what Windows itself needs for list and scan, beside the engine\n"
+    "  floor        what Windows itself needs for list and scan, and the engine as a multiple of it\n"
 #endif
     "  make DIR     only create files: --files N, --folders N (0 = flat)\n"
     "options: --files N  --folders N  --runs N  --scale X (times the budget)  --json\n"

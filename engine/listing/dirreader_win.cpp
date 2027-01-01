@@ -124,7 +124,7 @@ struct DirReader::Impl {
 
     bool readFirst(std::byte *buffer, Status &status)
     {
-        kind = oldSystem ? MaximumFileInfoByHandleClass : kFast;
+        kind = oldSystem ? FileEndOfFileInfo : kFast;
         if (read(buffer, status))
             return true;
         if (status) // an empty folder

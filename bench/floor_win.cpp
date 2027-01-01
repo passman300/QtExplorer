@@ -30,6 +30,8 @@ constexpr Layout kLayouts[] = {{"FileIdBothDirectory", 37}, {"FileIdFullDirector
                                {"FileBothDirectory", 3},    {"FileFullDirectory", 2},    {"FileDirectory", 1},
                                {"FileNames", 12}};
 
+constexpr int kUsed = 60; // by DirReader
+
 using QueryFn = NTSTATUS(NTAPI *)(HANDLE, HANDLE, void *, void *, IO_STATUS_BLOCK *, void *, ULONG, int, BOOLEAN, UNICODE_STRING *, BOOLEAN);
 QueryFn queryFn()
 {
@@ -97,6 +99,8 @@ bool floorCase(const Options &o, Report &report)
                 ms.push_back(timer.ms());
         }
         report.add("floor " + name, ms);
+        std::ranges::sort(ms);
+        return ms[ms.size() / 2];
     };
 
     repeat("FindFirstFileEx loop", [&] {
@@ -107,17 +111,20 @@ bool floorCase(const Options &o, Report &report)
         while (FindNextFileW(find, &data)) {}
         FindClose(find);
     });
+    double listFloor = 0, treeFloor = 0;
     for (const size_t kb : {64, 256, 1024, 4096}) {
         std::vector<std::byte> buffer(kb * 1024);
         for (const Layout &layout : kLayouts) {
             if (kb != 256 && layout.kind != 37 && layout.kind != 60)
                 continue;
-            repeat(std::string(layout.name) + " " + std::to_string(kb) + "K", [&] {
+            const double ms = repeat(std::string(layout.name) + " " + std::to_string(kb) + "K", [&] {
                 const HANDLE dir = openDir(flat);
                 calls = 0;
                 entries = drain(dir, layout.kind, buffer, calls);
                 CloseHandle(dir);
             });
+            if (kb == 64 && layout.kind == kUsed)
+                listFloor = ms;
             std::printf("%s, %zu KB: %zu entries in %u calls\n", layout.name, kb, entries, calls);
         }
     }
@@ -131,16 +138,30 @@ bool floorCase(const Options &o, Report &report)
     });
     ListingPtr listing;
     repeat("engine: listDirectory", [&] { listDirectory(flat, {}, [&](ListEvent e) { listing = e.listing; }); });
+    for (const bool partly : {false, true}) {
+        unsigned events = 0;
+        const double ms = repeat(partly ? "engine: list, every step sorted" : "engine: list, sorted once", [&] {
+            events = 0;
+            listDirectory(flat, {}, [&](ListEvent e) {
+                ++events;
+                if (partly || e.last)
+                    buildView(e.listing, {.showHidden = true}, {}, {});
+            });
+        });
+        std::printf("%u events\n", events);
+        if (partly)
+            report.add("list and sort / system calls", {ms / listFloor}, 5, Judge::Median, "x");
+    }
     repeat("engine: final sort", [&] { buildView(listing, {.showHidden = true}, {}, {}); });
     repeat("engine: copy of the listing", [&] { DirListing copy(*listing); });
 
     // The tree, with the folders known beforehand: nothing but system calls.
     std::vector<std::string> all;
     folders(tree, all);
-    constexpr int kind = 60; // what DirReader uses
+    constexpr int kind = kUsed;
     for (const unsigned threads : {1u, 2u, 3u, 4u, 6u, 8u, 12u, 16u}) {
         std::atomic<uint64_t> opening{0}, first{0}, rest{0}, closing{0};
-        repeat("tree, raw, " + std::to_string(threads) + " threads", [&] {
+        const double ms = repeat("tree, raw, " + std::to_string(threads) + " threads", [&] {
             std::atomic<size_t> next{0};
             opening = first = rest = closing = 0;
             std::vector<std::thread> workers;
@@ -169,14 +190,19 @@ bool floorCase(const Options &o, Report &report)
             for (std::thread &w : workers)
                 w.join();
         });
+        if (threads == 4)
+            treeFloor = ms;
         const auto us = [&](const std::atomic<uint64_t> &sum) {
             return std::chrono::duration<double, std::micro>(Clock::duration(sum.load())).count() / double(all.size());
         };
         std::printf("tree, %u threads: per folder open %.0f us, first query %.0f us, last query %.0f us, close %.0f us\n",
                     threads, us(opening), us(first), us(rest), us(closing));
     }
-    for (const unsigned threads : {1u, 2u, 3u, 4u, 6u, 8u, 12u})
-        repeat("engine: walkTree, " + std::to_string(threads) + " threads", [&] { walkTree(tree, {.threads = threads}, {}); });
+    for (const unsigned threads : {1u, 2u, 3u, 4u, 6u, 8u, 12u}) {
+        const double ms = repeat("engine: walkTree, " + std::to_string(threads) + " threads", [&] { walkTree(tree, {.threads = threads}, {}); });
+        if (threads == 4)
+            report.add("scan / system calls", {ms / treeFloor}, 2, Judge::Median, "x");
+    }
     return true;
 }
 

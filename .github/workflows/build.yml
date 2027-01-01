@@ -56,15 +56,14 @@ jobs:
         env:
           QTX_REAL_WINDOWS: 1
         run: ctest --test-dir build -L real -V --timeout 300
-      - name: Where the time goes
+      # Both sides are measured on the same machine, so this holds on a slow one too.
+      - name: Listing and scanning stay close to what Windows itself needs
+        if: always()
+        run: build/bench/qtx_bench floor
+      - name: Where the time of a grid page goes
         if: always()
         continue-on-error: true
-        run: |
-          Get-MpComputerStatus | Format-List RealTimeProtectionEnabled, BehaviorMonitorEnabled, IoavProtectionEnabled, AMRunningMode
-          Get-MpPreference | Format-List ExclusionPath, DisableRealtimeMonitoring
-          fltmc filters
-          build/bench/qtx_bench floor
-          build/bench/qtx_uibench parts "$env:TEMP\qtx-bench-v1-0x100000"
+        run: build/bench/qtx_uibench parts "$env:TEMP\qtx-bench-v1-0x100000"
       - name: Benchmarks (reported, not enforced on shared runners)
         if: always()
         continue-on-error: true
