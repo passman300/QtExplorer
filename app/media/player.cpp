@@ -3,8 +3,12 @@
 #include <QAudioOutput>
 #include <QMediaMetaData>
 #include <QMediaPlayer>
+#include <QEvent>
 #include <QPointer>
+#include <QTimer>
 #include <QUrl>
+#include <QVideoFrame>
+#include <QVideoSink>
 #include <QVideoWidget>
 
 namespace {
@@ -14,6 +18,21 @@ public:
     explicit Player(QWidget *parent) : surface_(new QVideoWidget(parent))
     {
         surface_->setAspectRatioMode(Qt::KeepAspectRatio);
+        // While paused, nothing else makes the surface draw its frame again at a new size.
+        surface_->installEventFilter(this);
+        redraw_.setSingleShot(true);
+        redraw_.setInterval(50);
+        connect(&redraw_, &QTimer::timeout, this, [this] {
+            if (surface_ && surface_->isVisible() && !std::exchange(settled_, true)) {
+                // Its native window keeps the size it was made with until the next change.
+                const QSize size = surface_->size();
+                surface_->resize(size - QSize(0, 1));
+                surface_->resize(size);
+            }
+            QVideoSink *sink = surface_ ? surface_->videoSink() : nullptr;
+            if (sink && player_.playbackState() != QMediaPlayer::PlayingState && sink->videoFrame().isValid())
+                sink->setVideoFrame(sink->videoFrame());
+        });
         connect(&player_, &QMediaPlayer::playbackStateChanged, this, [this](QMediaPlayer::PlaybackState s) {
             if (onPlaying)
                 onPlaying(s == QMediaPlayer::PlayingState);
@@ -31,7 +50,7 @@ public:
             if (s == QMediaPlayer::InvalidMedia)
                 fail();
             else if (s == QMediaPlayer::LoadedMedia && video_ && !wantPlay_)
-                player_.pause(); // shows the first frame
+                player_.pause(), redraw_.start(); // shows the first frame
         });
         connect(&player_, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error e, const QString &) {
             if (e != QMediaPlayer::NoError)
@@ -87,6 +106,13 @@ public:
             audio_->setVolume(float(linear));
     }
 
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        if (event->type() == QEvent::Resize || event->type() == QEvent::Show)
+            redraw_.start();
+        return false;
+    }
+
 private:
     void fail()
     {
@@ -106,10 +132,11 @@ private:
     }
 
     QPointer<QVideoWidget> surface_;
+    QTimer redraw_;
     QMediaPlayer player_;
     QAudioOutput *audio_ = nullptr;
     double volume_ = 0.7;
-    bool video_ = false, wantPlay_ = false, failed_ = false;
+    bool video_ = false, wantPlay_ = false, failed_ = false, settled_ = false;
 };
 
 } // namespace
