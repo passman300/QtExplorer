@@ -24,6 +24,6 @@ endif()
 
 if(QTX_BUILD_TESTS)
     add_executable(qtx_compare_tests test_compare.cpp ${compare_core})
-    target_compile_definitions(qtx_compare_tests PRIVATE COMPARE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(qtx_compare_tests PRIVATE _CRT_SECURE_NO_WARNINGS COMPARE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME compare COMMAND qtx_compare_tests)
 endif()

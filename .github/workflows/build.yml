@@ -43,6 +43,7 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release ${{ matrix.name == 'mingw' && '-DCMAKE_CXX_COMPILER=g++' || '-DCMAKE_CXX_COMPILER=cl' }}
       - name: Build
+        id: build
         run: cmake --build build -- -k 0
       - name: Test
         env:
@@ -69,7 +70,7 @@ jobs:
         continue-on-error: true
         run: build/bench/qtx_bench all --scale 3
       - name: Package
-        if: success() && matrix.name == 'msvc'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.name == 'msvc' }}
         run: cmake --install build --prefix dist
       - name: The packaged program starts without Qt on PATH
         if: success() && matrix.name == 'msvc'
@@ -81,12 +82,12 @@ jobs:
           path: window.png
           if-no-files-found: ignore
       - name: The comparison measures right, against a window with known times
-        if: success() && matrix.name == 'msvc'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.name == 'msvc' }}
         run: dist/compare/qtx_compare.exe --self-test
       # Only here, never in the tool: one release of another app, pinned. The hash is from the
       # author's own Scoop bucket (Koimsurai/scoop-bucket).
       - name: Fetch Arke 0.15.2
-        if: success() && matrix.name == 'msvc'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.name == 'msvc' }}
         run: |
           $file = "$env:RUNNER_TEMP\arke.exe"
           Invoke-WebRequest https://github.com/Koimsurai/Arke/releases/download/v0.15.2/arke-0.15.2.exe -OutFile $file
@@ -94,7 +95,7 @@ jobs:
           $json = Get-Content dist/compare/apps.json -Raw
           $json.Replace('"id": "arke",', '"id": "arke", "path": "' + $file.Replace('\', '\\') + '",') | Set-Content "$env:RUNNER_TEMP/apps.json"
       - name: Compare File Explorer, QtExplorer and Arke (small)
-        if: success() && matrix.name == 'msvc'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.name == 'msvc' }}
         timeout-minutes: 15
         run: |
           dist/compare/qtx_compare.exe --yes --delete --runs 3 --sizes 100,2000,20000 --copy 1000 --delete-files 500 --apps qtexplorer,explorer,arke --config "$env:RUNNER_TEMP/apps.json" --out comparison
