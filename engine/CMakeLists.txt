@@ -5,6 +5,11 @@ add_library(qtx_engine STATIC
     listing/dirlisting.cpp
     listing/dirview.cpp
     listing/naturalkey.cpp
+    index/cachefile.cpp
+    index/indexservice.cpp
+    index/search.cpp
+    index/volumeindex.cpp
+    index/walk.cpp
 )
 if(WIN32)
     target_sources(qtx_engine PRIVATE
