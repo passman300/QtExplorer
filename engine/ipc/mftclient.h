@@ -30,6 +30,10 @@ public:
 };
 // Null where there is no helper. helperPath: empty = qtx_idxhelper.exe beside the app.
 std::shared_ptr<HelperLauncher> makeHelperLauncher(std::string helperPath = {});
+// False if a program without administrator rights could replace the helper, or put a library
+// beside it, and so would get those rights with the next prompt. Also false when in doubt.
+// Reads permissions from disk, so not on the UI thread. True where there is no helper.
+bool helperIsProtected(std::string helperPath = {});
 
 struct MftScanResult {
     IndexPtr index; // null on failure

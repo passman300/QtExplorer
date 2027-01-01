@@ -1,5 +1,6 @@
 #include "listing/dirreader.h"
 
+#include "core/hash.h"
 #include "core/os.h"
 #include "core/utf.h"
 
@@ -12,8 +13,8 @@ namespace qtx {
 
 namespace {
 
-constexpr DWORD kLocalBuffer = 256 * 1024;
-constexpr DWORD kRemoteBuffer = 64 * 1024; // some SMB servers reject larger requests
+// NTFS returns no more than about 64 KB at once, and some SMB servers reject larger requests.
+constexpr DWORD kBuffer = 64 * 1024;
 
 // Not in every SDK header that mingw and MSVC ship.
 constexpr DWORD kRecallOnOpen = 0x00040000;
@@ -61,14 +62,21 @@ bool isDots(std::u16string_view name) { return name == u"." || name == u".."; }
 } // namespace
 
 struct DirReader::Impl {
+    // Preferred: without the 8.3 names. NTFS collects those with extra lookups, which made
+    // a listing seven times slower.
+    static constexpr auto kFast = FileIdExtdDirectoryInfo;
+    // Older file systems and servers know only this one, which includes 8.3 names.
+    static constexpr auto kCompatible = FileIdBothDirectoryInfo;
+
     HANDLE dir = INVALID_HANDLE_VALUE;
     HANDLE find = INVALID_HANDLE_VALUE;
     WIN32_FIND_DATAW findData{};
     std::wstring pattern;
-    bool remote = false, first = true, aheadValid = false;
+    FILE_INFO_BY_HANDLE_CLASS kind = kFast;
+    bool oldSystem = false, remote = false, first = true, aheadValid = false;
     Status aheadStatus;
-    std::unique_ptr<std::byte[]> current = std::make_unique_for_overwrite<std::byte[]>(kLocalBuffer);
-    std::unique_ptr<std::byte[]> ahead = std::make_unique_for_overwrite<std::byte[]>(kLocalBuffer);
+    std::unique_ptr<std::byte[]> current = std::make_unique_for_overwrite<std::byte[]>(kBuffer);
+    std::unique_ptr<std::byte[]> ahead = std::make_unique_for_overwrite<std::byte[]>(kBuffer);
     std::string names;
     std::vector<size_t> nameEnds;
 
@@ -86,8 +94,7 @@ struct DirReader::Impl {
     // False at the end of the directory or on failure, which sets `status`.
     bool read(std::byte *buffer, Status &status) const
     {
-        const DWORD bytes = remote ? kRemoteBuffer : kLocalBuffer;
-        if (GetFileInformationByHandleEx(dir, FileIdBothDirectoryInfo, buffer, bytes))
+        if (GetFileInformationByHandleEx(dir, kind, buffer, kBuffer))
             return true;
         const DWORD error = GetLastError();
         status = error == ERROR_NO_MORE_FILES ? Status{} : osStatus(error);
@@ -115,25 +122,50 @@ struct DirReader::Impl {
         nameEnds.push_back(names.size());
     }
 
+    bool readFirst(std::byte *buffer, Status &status)
+    {
+        kind = oldSystem ? FileEndOfFileInfo : kFast;
+        if (read(buffer, status))
+            return true;
+        if (status) // an empty folder
+            return false;
+        kind = FileIdBothDirectoryRestartInfo; // whatever the refused request left behind
+        status = {};
+        const bool have = read(buffer, status);
+        kind = kCompatible;
+        return have;
+    }
+
+    static DWORD tagOf(const FILE_ID_EXTD_DIR_INFO &info) { return info.ReparsePointTag; }
+    static DWORD tagOf(const FILE_ID_BOTH_DIR_INFO &info) { return info.EaSize; } // for reparse points
+    static uint64_t idOf(const FILE_ID_BOTH_DIR_INFO &info) { return static_cast<uint64_t>(info.FileId.QuadPart); }
+    static uint64_t idOf(const FILE_ID_EXTD_DIR_INFO &info)
+    {
+        uint64_t half[2];
+        static_assert(sizeof half == sizeof info.FileId);
+        std::memcpy(half, &info.FileId, sizeof half);
+        return half[1] ? half[0] ^ mixBits(half[1]) : half[0]; // ReFS alone uses the upper half
+    }
+
+    template <typename Info>
     void parse(std::vector<RawDirEntry> &batch)
     {
         for (const std::byte *at = current.get();;) {
-            FILE_ID_BOTH_DIR_INFO info;
-            std::memcpy(&info, at, offsetof(FILE_ID_BOTH_DIR_INFO, FileName));
+            Info info;
+            std::memcpy(&info, at, offsetof(Info, FileName));
             RawDirEntry e;
             e.attrs = toAttrs(info.FileAttributes);
-            // EaSize holds the reparse tag for reparse points.
-            if ((e.attrs & kReparse) && !isLinkTag(info.EaSize))
+            if ((e.attrs & kReparse) && !isLinkTag(tagOf(info)))
                 e.attrs &= static_cast<uint16_t>(~kReparse);
             if (!(e.attrs & kDir)) {
                 e.size = static_cast<uint64_t>(info.EndOfFile.QuadPart);
                 e.allocated = static_cast<uint64_t>(info.AllocationSize.QuadPart);
             }
-            e.fileId = static_cast<uint64_t>(info.FileId.QuadPart);
+            e.fileId = idOf(info);
             e.mtimeMs = fileTimeToMs(info.LastWriteTime.QuadPart);
             e.ctimeMs = fileTimeToMs(info.CreationTime.QuadPart);
             add(batch,
-                {reinterpret_cast<const char16_t *>(at + offsetof(FILE_ID_BOTH_DIR_INFO, FileName)),
+                {reinterpret_cast<const char16_t *>(at + offsetof(Info, FileName)),
                  info.FileNameLength / sizeof(char16_t)},
                 e);
             if (!info.NextEntryOffset)
@@ -176,7 +208,10 @@ struct DirReader::Impl {
 };
 
 // Directory queries already return every file's metadata, so no helpers are needed.
-DirReader::DirReader(unsigned) : d_(std::make_unique<Impl>()) {}
+DirReader::DirReader(unsigned, bool oldSystem) : d_(std::make_unique<Impl>())
+{
+    d_->oldSystem = oldSystem;
+}
 DirReader::~DirReader() = default;
 
 Status DirReader::open(const std::string &path)
@@ -221,7 +256,7 @@ Status DirReader::next(std::vector<RawDirEntry> &batch, bool &end)
             have = true;
         } else {
             status = d.aheadStatus;
-            have = status && d.read(d.current.get(), status);
+            have = status && (d.first ? d.readFirst(d.current.get(), status) : d.read(d.current.get(), status));
         }
         d.aheadValid = false;
         if (!have) {
@@ -237,7 +272,10 @@ Status DirReader::next(std::vector<RawDirEntry> &batch, bool &end)
             }
         } else {
             d.first = false;
-            d.parse(batch);
+            if (d.kind == Impl::kFast)
+                d.parse<FILE_ID_EXTD_DIR_INFO>(batch);
+            else
+                d.parse<FILE_ID_BOTH_DIR_INFO>(batch);
             if (!d.remote) {
                 d.aheadValid = d.read(d.ahead.get(), d.aheadStatus);
                 if (!d.aheadValid) {

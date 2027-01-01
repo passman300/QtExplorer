@@ -6,6 +6,10 @@
 #ifdef _WIN32
 #include "ipc/mftclient.h"
 #include "ui_cases.h"
+
+#include <windows.h>
+
+#include <psapi.h>
 #endif
 #include "index/search.h"
 #include "index/walk.h"
@@ -18,6 +22,16 @@
 namespace bench {
 
 using namespace qtx;
+
+uint64_t pageFaults()
+{
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS counters{};
+    return K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof counters) ? counters.PageFaultCount : 0;
+#else
+    return 0;
+#endif
+}
 
 namespace {
 
@@ -52,10 +66,13 @@ bool listCase(const Options &o, Report &report)
         return failed("cannot list " + path);
     std::vector<double> first, readDone, complete;
     size_t entries = 0;
+    unsigned events = 0;
+    const uint64_t faults = pageFaults();
     for (unsigned run = 0; run < o.runs; ++run) {
         const Timer timer;
         bool any = false;
         listDirectory(path, {}, [&](ListEvent e) {
+            ++events;
             if (e.last)
                 readDone.push_back(timer.ms());
             const ViewPtr view = buildView(e.listing, {.showHidden = true}, {}, {});
@@ -67,6 +84,8 @@ bool listCase(const Options &o, Report &report)
             }
         });
     }
+    std::fprintf(stderr, "list: per run %.1f snapshots, %llu page faults\n", double(events) / o.runs,
+                (unsigned long long)((pageFaults() - faults) / o.runs));
     const std::string label = "list " + std::to_string(entries);
     report.add(label + ": first names", first, 30);
     report.add(label + ": read", readDone);

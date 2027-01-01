@@ -1,4 +1,4 @@
-add_executable(qtx_bench main.cpp dataset.cpp report.cpp engine_cases.cpp ui_cases.cpp)
+add_executable(qtx_bench main.cpp dataset.cpp report.cpp engine_cases.cpp ui_cases.cpp $<$<BOOL:${WIN32}>:floor_win.cpp>)
 target_include_directories(qtx_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(qtx_bench PRIVATE qtx_engine)
 

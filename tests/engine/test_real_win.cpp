@@ -8,6 +8,7 @@
 #include "index/walk.h"
 #include "indexcheck.h"
 #include "ipc/mftclient.h"
+#include "listing/dirreader.h"
 #include "ntfs/mftscan.h"
 
 #include <atomic>
@@ -16,6 +17,8 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <tuple>
+#include <vector>
 
 #include <windows.h>
 
@@ -459,4 +462,55 @@ TEST(real_win, mft_agrees_with_the_walk_of_windows)
     std::printf("  %zu names are only in the MFT\n", unseen);
     REQUIRE(walked.size() > 10000);
     CHECK(compare(windows, walked, scanned) < walked.size() / 500);
+}
+
+TEST(real_win, a_folder_lists_the_same_without_the_fast_request)
+{
+    if (!ready())
+        return;
+    const Zoo zoo;
+    using Row = std::tuple<std::string, uint64_t, uint64_t, uint64_t, int64_t, int64_t, uint16_t>;
+    const auto list = [](const std::string &path, bool oldSystem) {
+        DirReader reader(0, oldSystem);
+        std::vector<Row> rows;
+        std::vector<RawDirEntry> batch;
+        Status status = reader.open(path);
+        for (bool end = !status; !end;) {
+            status = reader.next(batch, end);
+            end = end || !status;
+            for (const RawDirEntry &e : batch)
+                rows.emplace_back(std::string(e.name), e.size, e.allocated, e.fileId, e.mtimeMs, e.ctimeMs, e.attrs);
+        }
+        CHECK(status);
+        return rows;
+    };
+    size_t total = 0;
+    std::vector<std::string> folders{zoo.top, zoo.temp.dir("empty"), "C:\\", "C:\\Windows\\System32"};
+    for (size_t i = 0; i < folders.size(); ++i) {
+        const auto fast = list(folders[i], false), old = list(folders[i], true);
+        if (i != 2) // files in the root of a drive change all the time
+            CHECK(fast == old);
+        CHECK_EQ(fast.size(), old.size());
+        total += fast.size();
+        if (i < folders.size() && folders[i].starts_with(zoo.top)) {
+            for (const Row &row : fast) {
+                if ((std::get<6>(row) & kDir) && !(std::get<6>(row) & kReparse))
+                    folders.push_back(joinPath(folders[i], std::get<0>(row)));
+            }
+        }
+    }
+    std::printf("  %zu folders with %zu entries, the same either way\n", folders.size(), total);
+    CHECK(total > 6000);
+}
+
+TEST(real_win, a_helper_that_others_can_replace_is_noticed)
+{
+    if (!ready())
+        return;
+    const test::TempDir temp;
+    writeFile(temp / "helper.exe", "x");
+    CHECK(!helperIsProtected(temp / "helper.exe"));
+    CHECK(!helperIsProtected(temp / "missing.exe"));
+    CHECK(helperIsProtected("C:\\Windows\\System32\\notepad.exe"));
+    CHECK(helperIsProtected("C:\\Program Files\\Common Files\\System\\ado\\msado15.dll"));
 }

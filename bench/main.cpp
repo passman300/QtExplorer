@@ -30,6 +30,7 @@ constexpr char kUsage[] =
     "  all          everything above\n"
 #ifdef _WIN32
     "  mft DRIVE    read the file table of an NTFS drive; asks for permission each time\n"
+    "  floor        what Windows itself needs for list and scan, and the engine as a multiple of it\n"
 #endif
     "  make DIR     only create files: --files N, --folders N (0 = flat)\n"
     "options: --files N  --folders N  --runs N  --scale X (times the budget)  --json\n"
@@ -45,7 +46,7 @@ constexpr Case kCases[] = {{"list", bench::listCase},     {"sort", bench::sortCa
                            {"apply", bench::applyCase},   {"cache", bench::cacheCase},
                            {"paint", bench::paintCase},   {"start", bench::startCase},
 #ifdef _WIN32
-                           {"mft", bench::mftCase},
+                           {"mft", bench::mftCase},       {"floor", bench::floorCase},
 #endif
 };
 
@@ -112,7 +113,7 @@ int main(int argc, char **argv)
         } else {
             const size_t before = wanted.size();
             for (const Case &c : kCases) {
-                if (a == c.name || (a == "all" && std::strcmp(c.name, "mft") != 0))
+                if (a == c.name || (a == "all" && std::strcmp(c.name, "mft") != 0 && std::strcmp(c.name, "floor") != 0))
                     wanted.push_back(c);
             }
             if (wanted.size() > before)
