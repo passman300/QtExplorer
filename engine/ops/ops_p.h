@@ -25,6 +25,8 @@ struct Info { // of the item itself, never of a link's target
 Info lookup(const std::string &path);
 Info lookupTarget(const std::string &path); // follows links
 Status listNames(const std::string &dir, std::vector<std::string> &names);
+// The same with what the listing knows about each; identities may be missing.
+Status listInfos(const std::string &dir, std::vector<std::pair<std::string, Info>> &out);
 bool isRoot(const std::string &path, const Info &info); // a drive, share or mount point
 // True if `dir` is the folder `folder`, or lies anywhere below it. Sees through links.
 bool isWithin(const std::string &dir, const Info &folder, const std::string &folderPath);
@@ -37,7 +39,7 @@ enum class StepKind : uint8_t {
     Trashed,    // from -> to, a path inside the trash
     Restored,   // from (inside the trash) -> to
     RemovedDir, // `from` was an empty folder
-    Uncopied,   // `to`, a copy of `from`, went to a trash that cannot restore it
+    Uncopied,   // `to`, a copy of `from`, was removed in a way that only copying again reverts
 };
 struct Step {
     StepKind kind = StepKind::Created;
@@ -45,7 +47,7 @@ struct Step {
     std::string from, to;
     uint64_t dev = 0, ino = 0; // Moved, Restored, Trashed: identity of `to`
     uint64_t digest = 0;       // Created: see Digest
-    uint32_t mode = 0;         // RemovedDir
+    uint32_t mode = 0777;      // RemovedDir
 };
 
 // Order-independent summary of a tree: names, types, sizes and mtimes to 2 s, which is
@@ -129,11 +131,15 @@ void recycle(Work &, const OpRequest &);
 void deleteForever(Work &, const OpRequest &);
 void rename(Work &, const OpRequest &);
 void newFolder(Work &, const OpRequest &);
+// Undoes a rename by another one: a move cannot tell names that differ only in case.
+void revertRename(Work &, const Step &);
 // Reverts `steps` from the last to the first and records what that did in work.steps.
 // Steps not tried because of a cancel remain in `steps`.
 void revert(Work &, std::vector<Step> &steps, void *ownerWindow);
 
 // For the revert of Created: None if `to` is still exactly what the operation made.
 Why unchanged(const Step &);
+// True if `from` is still identical to the copy, so that the copy may go without a trash.
+bool originalRemains(const Step &);
 
 } // namespace qtx::ops

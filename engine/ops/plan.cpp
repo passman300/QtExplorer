@@ -58,22 +58,19 @@ uint64_t mix(uint64_t h)
     return h ^ (h >> 33);
 }
 
-void addTree(const std::string &path, uint64_t id, uint64_t &sum, bool &complete)
+void addTree(const std::string &path, const Info &info, uint64_t id, uint64_t &sum, bool &complete)
 {
-    const Info info = lookup(path);
-    if (!info.exists) {
-        complete = false;
-        return;
-    }
     const int64_t sec = info.mtimeMs >= 0 ? info.mtimeMs / 1000 : (info.mtimeMs - 999) / 1000;
     sum += Digest::entry(id, info.isDir, info.isLink, info.size, sec);
-    if (!info.isDir || info.isLink)
+    if (!info.isDir)
         return;
-    std::vector<std::string> names;
-    if (!listNames(path, names))
+    std::vector<std::pair<std::string, Info>> children;
+    if (!listInfos(path, children))
         complete = false;
-    for (const std::string &name : names)
-        addTree(joinPath(path, name), Digest::child(id, name), sum, complete);
+    for (const auto &[name, child] : children) {
+        complete &= child.exists;
+        addTree(joinPath(path, name), child, Digest::child(id, name), sum, complete);
+    }
 }
 
 } // namespace
@@ -98,8 +95,9 @@ uint64_t Digest::entry(uint64_t path, bool isDir, bool isLink, uint64_t size, in
 uint64_t digestTree(const std::string &path, bool &complete)
 {
     uint64_t sum = 0;
-    complete = true;
-    addTree(path, Digest::root(), sum, complete);
+    const Info info = lookup(path);
+    complete = info.exists;
+    addTree(path, info, Digest::root(), sum, complete);
     return sum;
 }
 
@@ -112,6 +110,31 @@ Why unchanged(const Step &step)
         return whyOf(info.status);
     bool complete = false;
     return digestTree(step.to, complete) == step.digest && complete ? Why::None : Why::Changed;
+}
+
+bool originalRemains(const Step &step)
+{
+    bool complete = false;
+    return !step.from.empty() && digestTree(step.from, complete) == step.digest && complete;
+}
+
+void revertRename(Work &w, const Step &step)
+{
+    const Info info = lookup(step.to);
+    const Why why = !info.exists                                       ? whyOf(info.status)
+        : info.dev != step.dev || info.ino != step.ino ? Why::Changed
+                                                                       : Why::None;
+    if (why != Why::None) {
+        w.result.items.push_back({step.to, step.from, {}, Why::None});
+        w.setItem(w.result.items.size() - 1, why, info.status);
+        w.problem(step.to, step.from, why, info.status);
+        return;
+    }
+    OpRequest back;
+    back.kind = OpKind::Rename;
+    back.sources = {step.to};
+    back.newName = baseName(step.from);
+    rename(w, back);
 }
 
 // ---- names

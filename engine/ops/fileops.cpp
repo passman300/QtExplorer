@@ -157,8 +157,13 @@ CancelToken FileOps::start(OpRequest request, OnProgress onProgress, OnResult do
 CancelToken FileOps::Impl::history(std::deque<Record> Impl::*from, std::deque<Record> Impl::*to,
                                    void *owner, OnProgress onProgress, OnResult done)
 {
-    if (reverting || (this->*from).empty())
+    if (reverting || (this->*from).empty()) {
+        post([weak = weak_from_this(), done = std::move(done)] {
+            if (!weak.expired())
+                done({});
+        });
         return {};
+    }
     reverting = true;
     Record record = std::move((this->*from).back());
     (this->*from).pop_back();

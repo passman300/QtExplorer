@@ -56,6 +56,7 @@ class Trash {
 public:
     // Moves `from` into the trash of its own volume. `to` = where it is now.
     Why put(const std::string &from, const Info &, std::string &to, Status &);
+    bool available(const std::string &path, uint64_t dev) { return !placeFor(path, dev).dir.empty(); }
     // Back to `to`, which must be free.
     static Why restore(const std::string &trashed, const std::string &to, Status &);
 

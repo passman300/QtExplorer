@@ -108,6 +108,17 @@ Status listNames(const std::string &dir, std::vector<std::string> &names)
     return status;
 }
 
+Status listInfos(const std::string &dir, std::vector<std::pair<std::string, Info>> &out)
+{
+    std::vector<std::string> names;
+    const Status status = listNames(dir, names);
+    for (std::string &name : names) {
+        const Info info = lookup(joinPath(dir, name));
+        out.emplace_back(std::move(name), info);
+    }
+    return status;
+}
+
 bool isRoot(const std::string &path, const Info &info)
 {
     return path == "/" || (info.isDir && info.isMount);
@@ -388,7 +399,13 @@ void revertOne(Work &w, Trash &trash, const Step &s)
             return fail(w, item, why);
         info = lookup(s.to);
         if (s.digest != emptyDirDigest()) {
-            trashOne(w, trash, s.to, info, item);
+            if (!trash.available(s.to, info.dev) && originalRemains(s)) {
+                removeTrees(w, {s.to}); // counts for itself
+                if (!lookup(s.to).exists)
+                    w.steps.push_back({.kind = StepKind::Uncopied, .from = s.from, .to = s.to});
+            } else {
+                trashOne(w, trash, s.to, info, item);
+            }
             return;
         }
         struct stat st {};
@@ -431,8 +448,14 @@ void revertOne(Work &w, Trash &trash, const Step &s)
         w.steps.push_back({.kind = StepKind::Created, .from = {}, .to = s.from, .digest = emptyDirDigest()});
         break;
     }
+    case StepKind::Uncopied: {
+        OpRequest again;
+        again.sources = {s.from};
+        again.targets = {s.to};
+        transfer(w, planTransfer(again, w, nullptr), false, nullptr);
+        return;
+    }
     case StepKind::Moved:
-    case StepKind::Uncopied:
         break;
     }
     w.addDone(1);
@@ -445,10 +468,13 @@ void revert(Work &w, std::vector<Step> &steps, void *)
     Trash trash;
     w.itemsTotal = steps.size();
     while (!steps.empty() && !w.stopped()) {
-        if (steps.back().kind != StepKind::Moved) {
+        if (steps.back().kind != StepKind::Moved || steps.back().op == OpKind::Rename) {
             const Step step = std::move(steps.back());
             steps.pop_back();
-            revertOne(w, trash, step);
+            if (step.kind == StepKind::Moved)
+                revertRename(w, step);
+            else
+                revertOne(w, trash, step);
             w.tick(step.to);
             continue;
         }
