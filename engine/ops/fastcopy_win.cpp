@@ -52,8 +52,8 @@ DWORD CALLBACK onProgress(LARGE_INTEGER, LARGE_INTEGER done, LARGE_INTEGER, LARG
 
 class Copier {
 public:
-    Copier(Work &w, std::vector<ShellItem> &items, std::vector<ShellItem> &rest, std::vector<size_t> &owner)
-        : w_(w), items_(items), rest_(rest), owner_(owner), cut_(items.size()) {}
+    Copier(Work &w, std::vector<ShellItem> &items, std::vector<ShellItem> &rest, std::vector<Origin> &origin)
+        : w_(w), items_(items), rest_(rest), origin_(origin), cut_(items.size()) {}
 
     void run()
     {
@@ -122,7 +122,8 @@ private:
         DWORD error = listInfos(f.from, children).os;
         if (!error && !CreateDirectoryExW(widePath(f.from).c_str(), widePath(f.to).c_str(), nullptr))
             error = GetLastError();
-        if (error && needsShell(error))
+        // Making one fails in more ways than copying a file: placeholders, encryption.
+        if (error && whyOf(osStatus(error)) != Why::NoSpace)
             return leave(f.from, f.to, f.item, f.inside);
         settle(f.from, f.to, f.item, f.inside, error);
         if (error)
@@ -178,23 +179,23 @@ private:
     {
         const std::lock_guard lock(mutex_);
         rest_.push_back({.from = from, .to = to, .status = {}, .created = {}});
-        owner_.push_back(inside ? kInside : item);
+        origin_.push_back({item, inside});
     }
 
     Work &w_;
     std::vector<ShellItem> &items_, &rest_;
-    std::vector<size_t> &owner_;
+    std::vector<Origin> &origin_;
     std::vector<std::atomic<bool>> cut_; // a part is missing because of a cancel
     std::vector<Folder> folders_;
     std::vector<File> files_;
-    std::mutex mutex_; // rest_, owner_
+    std::mutex mutex_; // rest_, origin_
 };
 
 } // namespace
 
-void copyFast(Work &w, std::vector<ShellItem> &items, std::vector<ShellItem> &rest, std::vector<size_t> &owner)
+void copyFast(Work &w, std::vector<ShellItem> &items, std::vector<ShellItem> &rest, std::vector<Origin> &origin)
 {
-    Copier(w, items, rest, owner).run();
+    Copier(w, items, rest, origin).run();
 }
 
 } // namespace qtx::ops

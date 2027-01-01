@@ -240,14 +240,18 @@ bool hasBin(const std::string &path)
 void copyNew(Work &w, std::vector<ShellItem> &items, void *owner)
 {
     std::vector<ShellItem> rest;
-    std::vector<size_t> index;
-    copyFast(w, items, rest, index);
+    std::vector<Origin> origin;
+    copyFast(w, items, rest, origin);
     if (!w.stopped())
         runShell(w, Verb::Copy, rest, owner);
     for (size_t i = 0; i < rest.size(); ++i) {
-        if (index[i] != kInside)
-            items[index[i]] = std::move(rest[i]);
-        else if (!rest[i].done && rest[i].why != Why::Cancelled)
+        ShellItem &whole = items[origin[i].item];
+        if (!origin[i].inside) {
+            whole = std::move(rest[i]);
+        } else if (!rest[i].done && rest[i].why == Why::Cancelled) {
+            whole.done = false;
+            whole.why = Why::Cancelled;
+        } else if (!rest[i].done)
             w.problem(rest[i].from, rest[i].to, rest[i].why, rest[i].status);
     }
 }

@@ -7,9 +7,12 @@ namespace qtx::ops {
 
 // Copies the items to where nothing may be yet, several files at a time, and sets their
 // results as runShell() does. Whatever needs the shell is not touched and goes to `rest`:
-// links, names taken meanwhile, and everything that may need an administrator. There, an
-// item that is one of `items` itself has its index in `owner`, and others have kInside.
-inline constexpr size_t kInside = SIZE_MAX;
-void copyFast(Work &, std::vector<ShellItem> &items, std::vector<ShellItem> &rest, std::vector<size_t> &owner);
+// links, names taken meanwhile, and everything that may need an administrator. `from`
+// tells where each of those comes from.
+struct Origin {
+    size_t item;
+    bool inside; // a part of that item, and not the item itself
+};
+void copyFast(Work &, std::vector<ShellItem> &items, std::vector<ShellItem> &rest, std::vector<Origin> &from);
 
 } // namespace qtx::ops
