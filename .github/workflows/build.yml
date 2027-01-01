@@ -26,17 +26,17 @@ jobs:
             tools: tools_mingw1310
     name: windows-${{ matrix.name }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: jurplel/install-qt-action@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
         with:
-          version: "6.9.1"
+          version: "6.11.3" # 6.11.2 is the first with the fixes for CVE-2026-6210 and CVE-2026-8168 in Qt SVG
           arch: ${{ matrix.arch }}
           modules: qtmultimedia qtpdf
           tools: ${{ matrix.tools }}
           cache: true
           add-tools-to-path: true
       - if: matrix.name == 'msvc'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release ${{ matrix.name == 'mingw' && '-DCMAKE_CXX_COMPILER=g++' || '-DCMAKE_CXX_COMPILER=cl' }}
       - name: Build
@@ -72,13 +72,13 @@ jobs:
       - name: The packaged program starts without Qt on PATH
         if: success() && matrix.name == 'msvc'
         run: tests/package/launch.ps1 dist/bin/QtExplorer.exe window.png
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && matrix.name == 'msvc'
         with:
           name: window
           path: window.png
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: success() && matrix.name == 'msvc'
         with:
           name: QtExplorer-windows
@@ -87,7 +87,7 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: sudo apt-get update && sudo apt-get install -y ninja-build qt6-base-dev libqt6svg6-dev qt6-multimedia-dev qt6-pdf-dev libgl1-mesa-dev
       - run: cmake -S . -B build -G Ninja && cmake --build build
       - run: ctest --test-dir build -LE bench --output-on-failure --timeout 180

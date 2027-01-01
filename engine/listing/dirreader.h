@@ -24,7 +24,8 @@ class DirReader {
 public:
     // helpers: extra threads for folders larger than one buffer, where the
     // platform needs a system call per file for its metadata.
-    explicit DirReader(unsigned helpers = 0);
+    // oldSystem: behave as on a file system without the fast request (Windows, for tests).
+    explicit DirReader(unsigned helpers = 0, bool oldSystem = false);
     ~DirReader();
 
     Status open(const std::string &path);

@@ -187,7 +187,7 @@ struct DirReader::Impl {
     }
 };
 
-DirReader::DirReader(unsigned helpers) : d_(std::make_unique<Impl>(helpers)) {}
+DirReader::DirReader(unsigned helpers, bool) : d_(std::make_unique<Impl>(helpers)) {}
 DirReader::~DirReader() = default;
 
 Status DirReader::open(const std::string &path)

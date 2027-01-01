@@ -110,7 +110,7 @@ bool floorCase(const Options &o, Report &report)
     for (const size_t kb : {64, 256, 1024, 4096}) {
         std::vector<std::byte> buffer(kb * 1024);
         for (const Layout &layout : kLayouts) {
-            if (kb != 256 && layout.kind != 37 && layout.kind != 1)
+            if (kb != 256 && layout.kind != 37 && layout.kind != 60)
                 continue;
             repeat(std::string(layout.name) + " " + std::to_string(kb) + "K", [&] {
                 const HANDLE dir = openDir(flat);
@@ -137,6 +137,7 @@ bool floorCase(const Options &o, Report &report)
     // The tree, with the folders known beforehand: nothing but system calls.
     std::vector<std::string> all;
     folders(tree, all);
+    constexpr int kind = 60; // what DirReader uses
     for (const unsigned threads : {1u, 2u, 3u, 4u, 6u, 8u, 12u, 16u}) {
         std::atomic<uint64_t> opening{0}, first{0}, rest{0}, closing{0};
         repeat("tree, raw, " + std::to_string(threads) + " threads", [&] {
@@ -151,10 +152,10 @@ bool floorCase(const Options &o, Report &report)
                         const HANDLE dir = openDir(all[i]);
                         const auto t1 = Clock::now();
                         IO_STATUS_BLOCK io{};
-                        queryFn()(dir, nullptr, nullptr, nullptr, &io, buffer.data(), ULONG(buffer.size()), 37, FALSE, nullptr, FALSE);
+                        queryFn()(dir, nullptr, nullptr, nullptr, &io, buffer.data(), ULONG(buffer.size()), kind, FALSE, nullptr, FALSE);
                         const auto t2 = Clock::now();
                         unsigned n = 0;
-                        drain(dir, 37, buffer, n);
+                        drain(dir, kind, buffer, n);
                         const auto t3 = Clock::now();
                         CloseHandle(dir);
                         const auto t4 = Clock::now();

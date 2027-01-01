@@ -6,6 +6,7 @@
 
 #include <windows.h>
 
+#include <aclapi.h>
 #include <objbase.h>
 #include <shellapi.h>
 
@@ -106,7 +107,68 @@ private:
     const std::string helper_;
 };
 
+struct HandleCloser {
+    void operator()(HANDLE h) const { CloseHandle(h); }
+};
+using Handle = std::unique_ptr<void, HandleCloser>;
+
+// This user as their ordinary programs run, even if this process is elevated.
+Handle ordinaryUser()
+{
+    HANDLE raw = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY, &raw))
+        return {};
+    Handle token(raw);
+    TOKEN_ELEVATION elevation{};
+    DWORD size = 0;
+    if (!GetTokenInformation(token.get(), TokenElevation, &elevation, sizeof elevation, &size))
+        return {};
+    if (elevation.TokenIsElevated) { // what UAC itself does to a token
+        if (!CreateRestrictedToken(token.get(), LUA_TOKEN, 0, nullptr, 0, nullptr, 0, nullptr, &raw))
+            return {};
+        token.reset(raw);
+    }
+    if (!DuplicateToken(token.get(), SecurityIdentification, &raw))
+        return {};
+    return Handle(raw);
+}
+
+// True only if none of `rights` is certainly granted to the token.
+bool deniedAll(HANDLE token, const std::string &path, DWORD rights)
+{
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (GetNamedSecurityInfoW(widePath(path).c_str(), SE_FILE_OBJECT,
+                              OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                              nullptr, nullptr, nullptr, nullptr, &sd) != ERROR_SUCCESS)
+        return false;
+    GENERIC_MAPPING mapping{FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS};
+    PRIVILEGE_SET privileges{};
+    DWORD size = sizeof privileges, granted = 0;
+    BOOL allowed = FALSE;
+    const BOOL checked = AccessCheck(sd, token, MAXIMUM_ALLOWED, &mapping, &privileges, &size, &granted, &allowed);
+    LocalFree(sd);
+    return checked && !(allowed && (granted & rights));
+}
+
 } // namespace
+
+bool helperIsProtected(std::string helperPath)
+{
+    std::string at = normalizePath(helperPath.empty() ? besideThisProgram("qtx_idxhelper.exe") : helperPath);
+    const Handle user = ordinaryUser();
+    constexpr DWORD kTakeOver = DELETE | WRITE_DAC | WRITE_OWNER;
+    if (!user || !deniedAll(user.get(), at, kTakeOver | FILE_WRITE_DATA | FILE_APPEND_DATA))
+        return false;
+    DWORD add = FILE_ADD_FILE; // only beside the helper; anybody may add folders to C:\ itself
+    for (at = parentPath(at); !at.empty(); at = parentPath(at)) {
+        // Whoever may rename a folder above can put another in its place.
+        const bool root = parentPath(at).empty();
+        if (!deniedAll(user.get(), at, (root ? WRITE_DAC | WRITE_OWNER : kTakeOver) | FILE_DELETE_CHILD | add))
+            return false;
+        add = 0;
+    }
+    return true;
+}
 
 std::shared_ptr<HelperLauncher> makeHelperLauncher(std::string helperPath)
 {
