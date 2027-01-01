@@ -249,20 +249,47 @@ void runOldShell(Work &w, Verb verb, std::vector<ShellItem> &items)
 // Hands all items over at once, which takes a third less time than one after the other.
 bool removeTogether(IFileOperation *op, std::vector<ShellItem> &items, Sink &sink)
 {
+    struct Parent {
+        Com<IShellFolder> folder;
+        LPITEMIDLIST id = nullptr;
+        std::string path; // as the shell spells it
+        ~Parent() { CoTaskMemFree(id); }
+    };
+    std::unordered_map<std::string, Parent> parents;
     std::vector<LPITEMIDLIST> ids;
     std::vector<size_t> index;
     for (size_t i = 0; i < items.size(); ++i) {
-        LPITEMIDLIST id = nullptr;
-        if (const HRESULT hr = SHParseDisplayName(wide(items[i].from).c_str(), nullptr, &id, 0, nullptr); FAILED(hr)) {
+        const std::string &from = items[i].from, name = baseName(from);
+        const auto [at, fresh] = parents.try_emplace(parentPath(from));
+        Parent &parent = at->second;
+        if (fresh && SUCCEEDED(SHParseDisplayName(wide(at->first).c_str(), nullptr, &parent.id, 0, nullptr))) {
+            (void)SHBindToObject(nullptr, parent.id, nullptr, IID_IShellFolder, reinterpret_cast<void **>(parent.folder.raw()));
+            PWSTR text = nullptr;
+            if (SUCCEEDED(SHGetNameFromIDList(parent.id, SIGDN_FILESYSPATH, &text)) && text)
+                parent.path = normalizePath(toWtf8(reinterpret_cast<const char16_t *>(text)));
+            CoTaskMemFree(text);
+        }
+        // Asking the folder is several times quicker than beginning at the desktop each time.
+        LPITEMIDLIST id = nullptr, child = nullptr;
+        if (parent.folder && SUCCEEDED(parent.folder->ParseDisplayName(nullptr, nullptr, wide(name).data(), nullptr,
+                                                                       reinterpret_cast<PIDLIST_RELATIVE *>(&child), nullptr)))
+            id = ILCombine(parent.id, child);
+        CoTaskMemFree(child);
+        const HRESULT hr = id ? S_OK : SHParseDisplayName(wide(from).c_str(), nullptr, &id, 0, nullptr);
+        if (FAILED(hr)) {
             items[i].why = whyOfResult(hr);
             items[i].status = statusOf(hr);
             continue;
         }
-        sink.expect(items[i].from, i);
-        PWSTR text = nullptr;
-        if (SUCCEEDED(SHGetNameFromIDList(id, SIGDN_FILESYSPATH, &text)) && text)
-            sink.expect(normalizePath(toWtf8(reinterpret_cast<const char16_t *>(text))), i);
-        CoTaskMemFree(text);
+        sink.expect(from, i);
+        if (!parent.path.empty() && name.find('~') == std::string::npos) {
+            sink.expect(joinPath(parent.path, name), i);
+        } else { // may be the short form of another name
+            PWSTR text = nullptr;
+            if (SUCCEEDED(SHGetNameFromIDList(id, SIGDN_FILESYSPATH, &text)) && text)
+                sink.expect(normalizePath(toWtf8(reinterpret_cast<const char16_t *>(text))), i);
+            CoTaskMemFree(text);
+        }
         ids.push_back(id);
         index.push_back(i);
     }

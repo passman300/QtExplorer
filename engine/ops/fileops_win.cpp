@@ -374,6 +374,15 @@ void removeAll(Work &w, const OpRequest &request, bool forever)
 {
     std::vector<ShellItem> items;
     std::vector<size_t> index;
+    std::unordered_map<std::string, bool> bins; // by folder: asking takes longer than the rest
+    const auto binFor = [&](const std::string &from, const Info &info) {
+        if (info.isDir || info.isLink) // may be where a volume is mounted
+            return hasBin(from);
+        const auto [at, fresh] = bins.try_emplace(parentPath(from));
+        if (fresh)
+            at->second = hasBin(from);
+        return at->second;
+    };
     for (const std::string &from : request.sources) {
         const size_t item = addItem(w, from, {});
         const Info info = lookup(from);
@@ -384,7 +393,7 @@ void removeAll(Work &w, const OpRequest &request, bool forever)
             fail(w, item, whyOf(info.status), info.status);
         else if (name == "." || name == "..")
             fail(w, item, Why::InvalidName);
-        else if (!forever && !hasBin(from))
+        else if (!forever && !binFor(from, info))
             fail(w, item, Why::NoTrash);
         else {
             if (forever)
