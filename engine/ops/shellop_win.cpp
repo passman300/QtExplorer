@@ -124,7 +124,7 @@ public:
         if (!path.empty())
             index_[pathKey(path)] = item;
     }
-    size_t refused = kNoneRefused; // the item that the Recycle Bin would not take
+    bool refused = false; // the Recycle Bin would not take something
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **out) override
     {
@@ -157,10 +157,10 @@ public:
     }
     // The last guard against a silent permanent delete: the shell says here, before it acts,
     // whether the item will go to the Recycle Bin. An error ends the batch.
-    HRESULT STDMETHODCALLTYPE PreDeleteItem(DWORD flags, IShellItem *item) override
+    HRESULT STDMETHODCALLTYPE PreDeleteItem(DWORD flags, IShellItem *) override
     {
         if (verb_ == Verb::Recycle && !(flags & TSF_DELETE_RECYCLE_IF_POSSIBLE)) {
-            refused = topItem(pathOf(item));
+            refused = true;
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         }
         return next();
@@ -186,21 +186,6 @@ public:
     HRESULT STDMETHODCALLTYPE ResumeTimer() override { return S_OK; }
 
 private:
-    // The item of the batch that is `path` or holds it. The shell works in order, so for a
-    // spelling that is not known it is the first that has no result.
-    size_t topItem(std::string path) const
-    {
-        for (; !path.empty(); path = parentPath(path)) {
-            if (const auto known = index_.find(pathKey(path)); known != index_.end())
-                return known->second;
-        }
-        for (size_t i = 0; i < items_.size(); ++i) {
-            if (!items_[i].done && items_[i].why == Why::Cancelled)
-                return i;
-        }
-        return items_.empty() ? kNoneRefused : items_.size() - 1;
-    }
-
     HRESULT next() { return w_.stopped() ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : S_OK; }
 
     // Told once per file or folder, also for those inside a folder.
@@ -261,15 +246,15 @@ void runOldShell(Work &w, Verb verb, std::vector<ShellItem> &items)
     }
 }
 
-// Returns the item that the Recycle Bin would not take, which ended the batch.
-size_t runBatch(Work &w, Verb verb, std::vector<ShellItem> &items, void *ownerWindow)
+// Returns true if the Recycle Bin would not take something, which ended the batch.
+bool runBatch(Work &w, Verb verb, std::vector<ShellItem> &items, void *ownerWindow)
 {
     const auto failAll = [&](HRESULT hr) {
         for (ShellItem &item : items) {
             item.why = whyOfResult(hr);
             item.status = statusOf(hr);
         }
-        return kNoneRefused;
+        return false;
     };
     Com<IFileOperation> op;
     HRESULT hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_IFileOperation, op.raw());
@@ -300,7 +285,7 @@ size_t runBatch(Work &w, Verb verb, std::vector<ShellItem> &items, void *ownerWi
     }
     hr = op->SetOperationFlags(flags);
     if (hr == E_NOTIMPL)
-        return runOldShell(w, verb, items), kNoneRefused;
+        return runOldShell(w, verb, items), false;
     if (FAILED(hr))
         return failAll(hr);
     if (ownerWindow)
@@ -347,7 +332,7 @@ size_t runBatch(Work &w, Verb verb, std::vector<ShellItem> &items, void *ownerWi
         hr = op->PerformOperations();
         BOOL aborted = FALSE; // a cancel can still return success
         op->GetAnyOperationsAborted(&aborted);
-        if (aborted && sink.refused == kNoneRefused)
+        if (aborted && !sink.refused)
             w.cutShort = true;
         // Inside a folder the shell obeys our cancel without calling the batch aborted.
         const bool stopped = aborted || w.cutShort;

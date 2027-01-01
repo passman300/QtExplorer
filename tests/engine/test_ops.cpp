@@ -448,8 +448,9 @@ TEST(ops, delete_forever)
 
 TEST(ops, only_what_the_bin_refuses_is_marked_no_trash)
 {
-    // A shell that stops at the first item whose name begins with "big", as the real one does.
-    for (const int stride : {3, 1, 1000}) {
+    // The shell stops at the first item whose name begins with "big", or does not even begin
+    // with a batch that holds one.
+    for (const auto &[stride, beforehand] : {std::pair(3, false), {1, false}, {1000, false}, {1000, true}, {3, true}}) {
         std::vector<ops::ShellItem> items;
         for (int i = 0; i < 2000; ++i)
             items.push_back({.from = (i % stride == stride - 1 ? "big" : "ok") + std::to_string(i), .to = {}, .status = {}, .created = {}});
@@ -459,16 +460,18 @@ TEST(ops, only_what_the_bin_refuses_is_marked_no_trash)
         std::vector<std::string> binned;
         ops::recycleInBatches(w, items, [&](std::vector<ops::ShellItem> &batch) {
             handed += batch.size();
+            if (beforehand && std::ranges::any_of(batch, [](const auto &i) { return i.why == Why::Cancelled && i.from.starts_with("big"); }))
+                return true;
             for (size_t i = 0; i < batch.size(); ++i) {
                 if (batch[i].why != Why::Cancelled)
                     continue;
                 if (batch[i].from.starts_with("big"))
-                    return i;
+                    return true;
                 batch[i].done = true;
                 batch[i].why = Why::None;
                 binned.push_back(batch[i].from);
             }
-            return ops::kNoneRefused;
+            return false;
         });
         for (size_t i = 0; i < items.size(); ++i) {
             const bool big = items[i].from.starts_with("big");
@@ -482,8 +485,8 @@ TEST(ops, only_what_the_bin_refuses_is_marked_no_trash)
     CancelToken token;
     ops::Work w(token, nullptr);
     std::vector<ops::ShellItem> items(4);
-    ops::recycleInBatches(w, items, [&](std::vector<ops::ShellItem> &) { token.cancel(); return size_t(0); });
-    CHECK_EQ(items[0].why, Why::NoTrash);
+    ops::recycleInBatches(w, items, [&](std::vector<ops::ShellItem> &) { token.cancel(); return true; });
+    CHECK_EQ(items[0].why, Why::Cancelled);
     CHECK_EQ(items[1].why, Why::Cancelled);
     CHECK_EQ(items[3].why, Why::Cancelled);
 }
