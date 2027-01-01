@@ -341,6 +341,14 @@ private Q_SLOTS:
         QTest::keyClick(s.window.data(), Qt::Key_1, Qt::ControlModifier);
         QCOMPARE(s.window->tabStrip().current(), 0);
         QCOMPARE(s.window->addressBar().path(), s.at(u"x/src"_s));
+        s.window->openInNewTab(s.at(u"y"_s), true);
+        QVERIFY(s.settled(s.at(u"y"_s)));
+        QTest::keyClick(s.window.data(), Qt::Key_1, Qt::ControlModifier);
+        QCOMPARE(s.window->windowTitle(), u"src - QtExplorer"_s);
+        QTest::keyClick(s.window.data(), Qt::Key_Tab, Qt::ControlModifier);
+        QCOMPARE(s.window->windowTitle(), u"y - QtExplorer"_s);
+        QTest::keyClick(s.window.data(), Qt::Key_W, Qt::ControlModifier);
+        QTest::keyClick(s.window.data(), Qt::Key_1, Qt::ControlModifier);
         QTest::keyClick(s.window.data(), Qt::Key_W, Qt::ControlModifier);
         QCOMPARE(s.window->tabStrip().count(), 1);
         QCOMPARE(s.window->tabStrip().title(0), u"src"_s);
@@ -350,6 +358,87 @@ private Q_SLOTS:
         s.window->commands().run(u"closeTab");
         s.window->commands().run(u"closeTab"); // the last one closes the window
         QTRY_VERIFY(!s.window);
+    }
+
+    void manyTabsLeaveTheNewTabButtonFree()
+    {
+        TabStrip strip;
+        strip.resize(600, strip.sizeHint().height());
+        for (int i = 0; i < 20; ++i)
+            strip.insert(i, u"tab %1"_s.arg(i), {});
+        strip.show();
+        const QRect plus = [&] {
+            for (auto *b : strip.findChildren<QAbstractButton *>()) {
+                if (b->accessibleName() == u"New tab")
+                    return b->geometry();
+            }
+            return QRect();
+        }();
+        QVERIFY(plus.isValid());
+        for (const int at : {0, 7, 19}) {
+            strip.setCurrent(at);
+            for (auto *b : strip.findChildren<QAbstractButton *>()) {
+                if (b->text().startsWith(u"tab"))
+                    QVERIFY2(!b->visibleRegion().translated(b->mapTo(&strip, QPoint())).intersects(plus.adjusted(-3, 0, 3, 0)), qPrintable(b->text()));
+            }
+        }
+    }
+
+    void mountPointsAreNotLinks()
+    {
+#ifdef Q_OS_LINUX
+        Shell s;
+        QDir().mkdir(s.at(u"real"_s));
+        QVERIFY(QFile::link(s.at(u"real"_s), s.at(u"link"_s)));
+        QVERIFY(s.open(s.root));
+        QVERIFY(s.window->view().accessibleText(s.window->view().indexOfName(u"link"_s)).contains(u"Folder link"));
+        QVERIFY(s.open(u"/"_s));
+        QVERIFY(s.window->view().indexOfName(u"proc"_s) >= 0);
+        QVERIFY(s.window->view().accessibleText(s.window->view().indexOfName(u"proc"_s)).contains(u"Mounted folder"));
+#endif
+    }
+
+    void focusFollowsWhatIsOnScreen()
+    {
+        std::atomic<int> entered = 0;
+        std::atomic<bool> release = false;
+        Shell s(slowLister(&entered, &release));
+        QDir(s.root).mkpath(u"slow"_s);
+        writeFile(s.at(u"one"_s), 1);
+        QVERIFY(s.open(s.root));
+        MainWindow &w = *s.window;
+        w.activateWindow();
+        QTRY_COMPARE(QApplication::activeWindow(), static_cast<QWidget *>(&w));
+        w.view().setFocus();
+        w.openPath(s.at(u"slow"_s));
+        QAbstractButton *cancel = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            for (auto *b : w.status().findChildren<QAbstractButton *>()) {
+                if (b->isVisible() && b->text() == u"Cancel")
+                    cancel = b;
+            }
+            return cancel != nullptr;
+        }(), 4000);
+        cancel->setFocus(Qt::TabFocusReason);
+        cancel->click();
+        QVERIFY(w.view().hasFocus());
+        release = true;
+        // F6 reaches the button that an empty result offers.
+        w.view().setFocus();
+        QTest::keyClicks(&w.filterField(), u"nothing"_s);
+        QTRY_VERIFY(w.page().showsState());
+        w.sidebar().setFocus();
+        QTest::keyClick(&w.sidebar(), Qt::Key_F6);
+        auto *button = qobject_cast<QPushButton *>(w.focusWidget());
+        QVERIFY(button && button->text() == u"Clear filter");
+        button->click();
+        QTRY_VERIFY(w.view().hasFocus());
+        // In the sidebar, F6 lands on a row.
+        s.context->refreshDrives();
+        QTRY_VERIFY(!s.context->drives().isEmpty());
+        w.commands().run(u"previousRegion");
+        QVERIFY(w.sidebar().hasFocus());
+        QVERIFY(w.sidebar().current() >= 0 && !w.sidebar().pathAt(w.sidebar().current()).isEmpty());
     }
 
     void addressEditing()

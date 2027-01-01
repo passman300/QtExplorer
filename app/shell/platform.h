@@ -24,6 +24,7 @@ inline constexpr bool kWindows = true;
 inline constexpr bool kWindows = false;
 #endif
 
+bool isMountPoint(const std::string &path); // does not follow links, nor wait for what is mounted
 std::vector<Drive> drives(); // fast: what exists, without asking the drives themselves
 void describe(Drive &);      // label and space; waits for a dead share (Lane::Io)
 

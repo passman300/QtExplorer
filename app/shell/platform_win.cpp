@@ -36,6 +36,18 @@ bool execute(const wchar_t *verb, const std::wstring &file, const wchar_t *argum
 
 } // namespace
 
+bool isMountPoint(const std::string &path)
+{
+    WIN32_FIND_DATAW data;
+    const HANDLE find = FindFirstFileW(wide(path).c_str(), &data); // tells the kind of link without following it
+    if (find == INVALID_HANDLE_VALUE)
+        return false;
+    FindClose(find);
+    wchar_t volume[64];
+    return data.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT // a junction is one, too
+        && GetVolumeNameForVolumeMountPointW((wide(path) + L'\\').c_str(), volume, 64);
+}
+
 std::vector<Drive> drives()
 {
     std::vector<Drive> out;

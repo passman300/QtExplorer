@@ -4,7 +4,9 @@
 
 #include <QApplication>
 #include <QLabel>
+#include <QScopedValueRollback>
 #include <QScrollBar>
+#include <QSet>
 #include <QStackedLayout>
 #include <QVBoxLayout>
 
@@ -21,7 +23,12 @@ FolderPage::FolderPage(AppContext &ctx, const qtx::ViewSpec &spec, std::shared_p
     auto *column = new QVBoxLayout(this);
     column->setContentsMargins(0, 0, 0, 0);
     column->setSpacing(0);
-    strip_->setFixedHeight(28);
+    const auto restyle = [this] {
+        strip_->setFont(Theme::instance().font(TextStyle::Body));
+        strip_->setFixedHeight(Theme::instance().rowHeight(28));
+    };
+    restyle();
+    connect(&Theme::instance(), &Theme::changed, this, restyle);
     strip_->setContentsMargins(12, 0, 12, 0);
     strip_->setAutoFillBackground(true);
     strip_->hide();
@@ -37,7 +44,7 @@ FolderPage::FolderPage(AppContext &ctx, const qtx::ViewSpec &spec, std::shared_p
         const int current = view_->current();
         if (view_->snapshot().view && !showsState())
             controller_->rememberPlace(current >= 0 && view_->isSelected(current) ? view_->nameAt(current) : QString(), view_->verticalScrollBar()->value());
-        revealName_.clear();
+        reveal_.clear();
         openClock_.start();
         opening_ = true;
         complete_ = false;
@@ -47,6 +54,8 @@ FolderPage::FolderPage(AppContext &ctx, const qtx::ViewSpec &spec, std::shared_p
     connect(controller_, &TabController::failed, this, &FolderPage::fail);
     connect(controller_, &TabController::finished, this, [this](const qtx::Status &status) {
         complete_ = true;
+        if (revealed_)
+            reveal_.clear(); // what is not here now was not meant to stay
         strip_->setVisible(!status);
         if (!status) {
             QPalette p = strip_->palette();
@@ -69,6 +78,10 @@ FolderPage::FolderPage(AppContext &ctx, const qtx::ViewSpec &spec, std::shared_p
             opening_ = false;
             Q_EMIT opened(double(openClock_.nsecsElapsed()) / 1e6);
         }
+    });
+    connect(view_, &FileView::selectionChanged, this, [this] {
+        if (revealed_ && !selecting_)
+            reveal_.clear(); // the user has chosen something else
     });
     connect(state_, &StatePanel::contextMenuRequested, this, &FolderPage::backgroundMenuRequested);
 }
@@ -104,7 +117,10 @@ void FolderPage::setMeasuring(bool on) { view_->setMeasuring(on); }
 
 void FolderPage::publish(const FolderSnapshot &snapshot, bool newFolder, const TabController::Place &place)
 {
-    view_->showFolder(snapshot, newFolder);
+    {
+        const QScopedValueRollback guard(selecting_, true);
+        view_->showFolder(snapshot, newFolder);
+    }
     if (newFolder) {
         complete_ = false;
         strip_->hide();
@@ -185,23 +201,51 @@ void FolderPage::fail(const QString &path, const qtx::Status &status)
 
 void FolderPage::reveal(const QString &name, bool rename)
 {
-    revealName_ = name;
-    revealRename_ = rename;
+    reveal(QStringList(name));
+    if (!reveal_.isEmpty())
+        revealRename_ = rename;
+    else if (rename)
+        view_->beginRename(view_->current());
+}
+
+void FolderPage::reveal(const QStringList &names)
+{
+    reveal_ = names;
+    revealRename_ = revealed_ = false;
     revealClock_.start();
     tryReveal();
 }
 
 void FolderPage::tryReveal()
 {
-    if (revealName_.isEmpty())
+    if (reveal_.isEmpty())
         return;
     if (revealClock_.elapsed() > kRevealMs)
-        return revealName_.clear();
-    const int index = view_->indexOfName(revealName_);
-    if (index < 0)
+        return reveal_.clear();
+    const int first = view_->indexOfName(reveal_.first());
+    if (first < 0)
         return;
-    revealName_.clear();
-    view_->setCurrent(index);
-    if (revealRename_)
-        view_->beginRename(index);
+    const QScopedValueRollback guard(selecting_, true);
+    view_->setCurrent(first);
+    revealed_ = true;
+    if (reveal_.size() > 1) {
+        QSet<std::string_view> wanted;
+        std::vector<std::string> names;
+        names.reserve(size_t(reveal_.size()));
+        for (const QString &name : std::as_const(reveal_))
+            wanted.insert(names.emplace_back(toNative(name)));
+        IndexRanges found;
+        const qtx::DirView &v = *view_->snapshot().view;
+        for (int i = 0; i < int(v.rows.size()); ++i) {
+            if (wanted.contains(v.listing->name(v.rows[size_t(i)])))
+                found.add(i, i + 1);
+        }
+        const bool all = found.count() == int(reveal_.size());
+        view_->setSelection(std::move(found), first);
+        if (!all)
+            return; // the folder is still being read; see finished
+    }
+    reveal_.clear();
+    if (std::exchange(revealRename_, false))
+        view_->beginRename(first);
 }

@@ -3,6 +3,7 @@
 #include "index/indexservice.h"
 
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QStringList>
 #include <QTimer>
@@ -10,6 +11,7 @@
 struct FileItem;
 class ImageStore;
 class MainWindow;
+class OpDialog;
 class OpsController;
 class Overlay;
 class PreviewPane;
@@ -62,6 +64,7 @@ private:
     QString newFolderIn_;     // its name is edited as soon as it is there
     bool canPaste_ = false;
     bool closing_ = false;
+    QPointer<OpDialog> closeQuestion_;
     QSet<std::string> fast_;  // volumes with a fast scan that this window announces
     QTimer mapTimer_, releaseTimer_;
 };

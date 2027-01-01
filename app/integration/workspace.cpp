@@ -127,7 +127,7 @@ void Workspace::connectFiles()
 void Workspace::connectOps()
 {
     connect(ops_, &OpsController::message, this, [this](const QString &text, bool undoable) {
-        window_.showMessage(text, undoable ? u"Undo"_s : QString(), [this] { ops_->undo(); });
+        window_.showMessage(text, undoable ? u"Undo"_s : QString(), [this] { window_.commands().run(cmd::Undo); });
     });
     connect(ops_, &OpsController::renameFailed, &window_, &MainWindow::renameFailed);
     connect(ops_, &OpsController::finished, this, &Workspace::settled);
@@ -141,13 +141,22 @@ void Workspace::connectOps()
         }
     });
     const auto changed = [this] {
-        canPaste_ = ops_->canPaste(); // reads the clipboard, so not each time a menu asks
-        if (!ops_->busy())
+        if (!ops_->busy()) {
             releaseTimer_.start();
+            if (closeQuestion_)
+                closeQuestion_->reject(); // there is nothing left to stop
+        }
         window_.commands().refresh();
         window_.thumbnailsChanged(); // repaints what has been cut
     };
     connect(ops_, &OpsController::stateChanged, this, changed);
+    // Reading the clipboard can take long, so neither a menu nor an operation does it.
+    const auto copied = [this] {
+        canPaste_ = ops_->canPaste();
+        window_.commands().refresh();
+    };
+    connect(QApplication::clipboard(), &QClipboard::dataChanged, this, copied);
+    QMetaObject::invokeMethod(this, copied, Qt::QueuedConnection);
     // The list shows the old names until the folder has been read again.
     releaseTimer_.setSingleShot(true);
     releaseTimer_.setInterval(kReleaseDelayMs);
@@ -168,8 +177,18 @@ void Workspace::settled(const QStringList &paths, const QString &firstNew)
     for (const QString &path : paths)
         parents.insert(parentOf(path));
     if (parents.remove(here)) {
-        if (!firstNew.isEmpty() && parentOf(firstNew) == here)
-            window_.reveal(firstNew, newFolderIn_ == here && !window_.isMapShown());
+        if (!firstNew.isEmpty() && parentOf(firstNew) == here) {
+            if (newFolderIn_ == here) {
+                window_.reveal(firstNew, !window_.isMapShown());
+            } else {
+                QStringList names{fileNameOf(firstNew)};
+                for (const QString &path : paths) {
+                    if (path != firstNew && parentOf(path) == here)
+                        names.append(fileNameOf(path));
+                }
+                window_.page().reveal(names);
+            }
+        }
         window_.page().controller().refresh(); // sooner than the watcher
     }
     newFolderIn_.clear();
@@ -194,7 +213,10 @@ bool Workspace::mayClose()
 {
     if (closing_ || !ops_->busy())
         return true;
+    if (closeQuestion_ && closeQuestion_->isVisible())
+        return false; // asked already
     auto *dialog = new OpDialog(&window_, u"Stop working on files?"_s, u"Files are still being copied, moved or deleted. Closing this window cancels that."_s);
+    closeQuestion_ = dialog;
     dialog->setButtons(u"Close window"_s, "danger", u"Keep working"_s);
     connect(dialog, &QDialog::accepted, this, [this] {
         closing_ = true;
@@ -388,9 +410,9 @@ void Workspace::registerCommands()
     commands.add({.id = QString(cmd::Delete), .text = u"Delete"_s, .key = QKeySequence(Qt::Key_Delete), .run = [this] { ops_->recycle(targetPaths()); }, .enabled = some, .glyph = Glyph::Bin});
     commands.add({.id = QString(cmd::DeleteForever), .text = u"Delete permanently"_s, .key = QKeySequence(Qt::SHIFT | Qt::Key_Delete),
                   .run = [this] { ops_->deleteForever(targetPaths()); }, .enabled = some});
-    commands.add({.id = QString(cmd::Undo), .text = u"Undo"_s, .key = ctrl(Qt::Key_Z), .run = [this] { ops_->undo(); }, .enabled = [this] { return ops_->canUndo(); }, .glyph = Glyph::Undo});
+    commands.add({.id = QString(cmd::Undo), .text = u"Undo"_s, .key = ctrl(Qt::Key_Z), .run = [this] { ops_->undo(); }, .enabled = [this] { return ops_->canUndo() && !ops_->busy(); }, .glyph = Glyph::Undo});
     commands.add({.id = QString(cmd::Redo), .text = u"Redo"_s, .key = ctrl(Qt::Key_Y), .more = {QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z)},
-                  .run = [this] { ops_->redo(); }, .enabled = [this] { return ops_->canRedo(); }});
+                  .run = [this] { ops_->redo(); }, .enabled = [this] { return ops_->canRedo() && !ops_->busy(); }});
     commands.add({.id = QString(cmd::ShowInMap), .text = u"Show in map"_s, .key = {}, .run = [this] {
                       const QString path = window_.selectedPaths().first();
                       window_.setMapShown(true);

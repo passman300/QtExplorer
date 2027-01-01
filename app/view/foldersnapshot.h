@@ -2,6 +2,7 @@
 
 #include "listing/dirview.h"
 
+#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -14,6 +15,9 @@ struct FolderSnapshot {
     // Where the items of an earlier view are now: old position -> new one, or UINT32_MAX.
     qtx::ViewPtr from;
     std::shared_ptr<const std::vector<uint32_t>> moved;
+
+    std::shared_ptr<const std::vector<uint32_t>> mounts; // ascending rows where another drive appears; may be null
+    bool isMount(uint32_t row) const { return mounts && std::ranges::binary_search(*mounts, row); }
 
     uint64_t sizeOf(uint32_t row) const
     {

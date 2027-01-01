@@ -3,11 +3,9 @@
 #include "listing/dirview.h"
 #include "shell/appcontext.h"
 #include "shell/scoped.h"
-#include "view/virtualview.h"
+#include "view/fileview.h"
 
 #include <map>
-
-struct FileHooks;
 
 // Pinned folders, drives with their folder trees, and network drives, as one flat list.
 // Subfolders are read on a worker when their parent is opened.
@@ -56,6 +54,7 @@ protected:
     void dragMoveEvent(QDragMoveEvent *) override;
     void dragLeaveEvent(QDragLeaveEvent *) override;
     void dropEvent(QDropEvent *) override;
+    void focusInEvent(QFocusEvent *) override;
 
 private:
     enum class Kind : uint8_t { Heading, Place, Pin, Drive, Child, Bin };
@@ -89,6 +88,7 @@ private:
     std::vector<Row> rows_;
     std::map<std::string, std::unique_ptr<Node>> drives_; // open drives by root
     QString currentPath_;
+    DraggedFiles dragged_;
     std::pair<QString, Kind> kept_{{}, Kind::Heading}; // the current row; the rows cannot tell once a folder has changed
     bool showHidden_ = false, showFiles_ = false, pressedChevron_ = false;
 };

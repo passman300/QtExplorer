@@ -9,8 +9,25 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPointer>
+#include <QSet>
 #include <QStaticText>
 #include <QTimer>
+
+// The files of a drag, read once when it enters: there may be very many, and every mouse
+// move asks about them.
+class DraggedFiles {
+public:
+    DraggedFiles() = default;
+    explicit DraggedFiles(const QMimeData &);
+    bool isEmpty() const { return first_.isEmpty(); }
+    const QString &first() const { return first_; }
+    bool canGoTo(const QString &destDir, Qt::DropAction) const; // not into itself, nor to where it is
+
+private:
+    QString first_;
+    QSet<QString> paths_, parents_;
+    bool foreign_ = false; // something that is not a local file
+};
 
 // The contents of one folder as details, a list or a grid.
 class FileView : public VirtualView {
@@ -48,8 +65,9 @@ public:
     QString accessibleText(int index) const override;
 
     // Alt text for a drop: what happens and the folder it happens to. Shared with the sidebar.
-    static Qt::DropAction dropAction(const QDropEvent &, const QString &destDir, const FileHooks &);
+    static Qt::DropAction dropAction(const QDropEvent &, const DraggedFiles &, const QString &destDir, const FileHooks &);
     static QString dropText(Qt::DropAction, const QString &destDir);
+    static constexpr int kDragPicture = 32, kDragOffset = 12; // what hangs at the pointer, and how far from it
 
 Q_SIGNALS:
     void sortRequested(qtx::SortKey);
@@ -110,5 +128,7 @@ private:
 
     QPointer<QLineEdit> editor_;
     QLabel *editorError_ = nullptr, *dropTag_ = nullptr;
+    std::pair<QString, QString> asked_; // path and new name of the last rename, in case it fails
+    DraggedFiles dragged_;
     int editing_ = -1;
 };

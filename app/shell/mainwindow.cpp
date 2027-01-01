@@ -19,6 +19,7 @@
 #include <QPainter>
 #include <QPointer>
 #include <QPushButton>
+#include <QScreen>
 #include <QShortcut>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -319,6 +320,7 @@ void MainWindow::registerCommands()
              auto *w = new MainWindow(ctx_);
              w->resize(size());
              w->move(pos() + QPoint(32, 32));
+             w->fitToScreen();
              w->openPath(page().controller().path());
              w->show();
          }});
@@ -570,8 +572,9 @@ void MainWindow::connectPage(FolderPage *p)
             return;
         auto *drag = new QDrag(this);
         drag->setMimeData(mime);
-        const int px = 32;
+        const int px = FileView::kDragPicture;
         drag->setPixmap(glyphPixmap(paths.size() == 1 && view().entryAt(qMax(0, view().current())).attrs & qtx::kDir ? Glyph::Folder : Glyph::File, tok(Tok::Accent), px, devicePixelRatioF()));
+        drag->setHotSpot({-FileView::kDragOffset, -FileView::kDragOffset});
         drag->exec(Qt::CopyAction | Qt::MoveAction | Qt::LinkAction, Qt::CopyAction);
     });
 }
@@ -587,6 +590,7 @@ void MainWindow::setCurrentPage(int index)
         showCommands();
     tabs_->setCurrent(index);
     p->activate();
+    showTitle();
     if (focus && !isMapShown())
         p->focusTarget()->setFocus();
     const QSignalBlocker block(filter_);
@@ -634,6 +638,11 @@ void MainWindow::retitle()
         const QString parent = names[name] > 1 ? fileNameOf(parentOf(path)) : QString();
         tabs_->setTitle(i, parent.isEmpty() ? name : u"%1 (%2)"_s.arg(name, parent), path);
     }
+    showTitle();
+}
+
+void MainWindow::showTitle()
+{
     if (pages_->currentWidget())
         setWindowTitle(u"%1 - QtExplorer"_s.arg(page().title()));
 }
@@ -1109,8 +1118,13 @@ void MainWindow::moveRegion(bool next)
     FolderPage &p = page();
     QWidget *content = isMapShown() ? map_ : p.focusTarget();
     if (!isMapShown() && p.showsState()) {
-        if (auto *button = p.findChild<QPushButton *>(QString(), Qt::FindChildrenRecursively); button && button->isVisible())
-            content = button;
+        // The buttons of an earlier message may still wait for their deletion.
+        for (auto *button : p.findChildren<QPushButton *>()) {
+            if (button->isVisible()) {
+                content = button;
+                break;
+            }
+        }
     }
     add(content_, content);
     add(preview_, preview_);
@@ -1126,10 +1140,16 @@ void MainWindow::moveRegion(bool next)
     areas[at].target->setFocus(next ? Qt::TabFocusReason : Qt::BacktabFocusReason);
 }
 
+void MainWindow::focusContent() { (enlarged_ ? preview_ : isMapShown() ? map_ : page().focusTarget())->setFocus(Qt::OtherFocusReason); }
+
 bool MainWindow::focusNextPrevChild(bool next)
 {
     // Widgets with their own controls inside keep Qt's order.
     QWidget *w = focusWidget();
+    if (w && !w->isVisible()) { // it was hidden, such as a Cancel button that did its work
+        focusContent();
+        return true;
+    }
     if ((preview_ && preview_->isAncestorOf(w)) || (map_ && map_->isAncestorOf(w)) || (w && w->window() != this))
         return QMainWindow::focusNextPrevChild(next);
     moveRegion(next);
@@ -1169,6 +1189,21 @@ void MainWindow::wheelEvent(QWheelEvent *e)
     if (e->modifiers() & Qt::ControlModifier && e->angleDelta().y() && content_->geometry().contains(splitter_->mapFromGlobal(e->globalPosition().toPoint())))
         stepMode(e->angleDelta().y() > 0 ? 1 : -1);
     e->accept();
+}
+
+void MainWindow::fitToScreen()
+{
+    if (isMaximized() || isFullScreen())
+        return;
+    const QScreen *on = QGuiApplication::screenAt(geometry().center());
+    const QRect free = (on ? on : screen())->availableGeometry();
+    // The frame is not known before the window is shown. A title bar is about this high.
+    const QMargins frame(8, 32, 8, 8);
+    const QRect room = free.marginsRemoved(frame);
+    const QSize size = this->size().boundedTo(room.size()).expandedTo(minimumSize());
+    resize(size);
+    move(qMax(free.x(), qMin(x(), free.right() + 1 - size.width() - frame.left() - frame.right())),
+         qMax(free.y(), qMin(y(), free.bottom() + 1 - size.height() - frame.top() - frame.bottom())));
 }
 
 void MainWindow::showEvent(QShowEvent *e)
@@ -1223,12 +1258,24 @@ void MainWindow::selectionMoved()
     }, Qt::QueuedConnection);
 }
 
+int MainWindow::shownWithoutFilter() const
+{
+    const qtx::ViewPtr &v = view().snapshot().view;
+    if (v->spec.showHidden)
+        return int(v->listing->entries.size());
+    if (visible_.first != v->listing)
+        visible_ = {v->listing, int(std::ranges::count_if(v->listing->entries, [](const qtx::Entry &e) { return !(e.attrs & qtx::kHidden); }))};
+    return visible_.second;
+}
+
 void MainWindow::updateSummary()
 {
     const FolderSnapshot &s = view().snapshot();
     if (!s.view)
         return status_->setSummary({});
     const int total = int(s.view->rows.size()), chosen = selectionCount();
+    if (chosen == 0 && !s.view->spec.filter.empty())
+        return status_->setSummary(u"%1 of %2"_s.arg(formatCount(quint64(total)), plural(quint64(shownWithoutFilter()), "item", "items")));
     if (chosen == 0)
         return status_->setSummary(plural(quint64(total), "item", "items"));
     bool unknown = false;

@@ -24,6 +24,7 @@ namespace {
 
 constexpr int kWidth = 720, kTop = 72, kRows = 12, kSlowMs = 150;
 constexpr int kRecentSearches = 8, kRecentFolders = 30;
+constexpr int kInsideWord = 100; // in rank(): at least one term starts inside a word
 constexpr int kFoldersIdle = 5, kFoldersFound = 6;
 
 QStringList termsOf(const QString &text) { return text.split(u' ', Qt::SkipEmptyParts); }
@@ -36,7 +37,7 @@ int rank(const QString &text, const QStringList &terms)
         const qsizetype at = text.indexOf(term, 0, Qt::CaseInsensitive);
         if (at < 0)
             return -1;
-        sum += at == 0 ? 0 : text[at - 1].isLetterOrNumber() ? 2 : 1;
+        sum += at == 0 ? 0 : text[at - 1].isLetterOrNumber() ? kInsideWord : 1;
     }
     return sum;
 }
@@ -425,8 +426,14 @@ void Overlay::showPalette()
         for (qsizetype i = 0; i < qMin(most, from.size()); ++i)
             rows.append(from[i].second);
     };
+    // What was typed for a command finds it at the top, whatever folders are called. But "old"
+    // does not mean "New folder".
+    const bool commandsFirst = !terms.isEmpty() && !commands.isEmpty() && commands.first().first < kInsideWord;
+    if (commandsFirst)
+        group(u"Commands"_s, commands, commands.size());
     group(u"Folders"_s, folders, terms.isEmpty() ? kFoldersIdle : kFoldersFound);
-    group(u"Commands"_s, commands, commands.size());
+    if (!commandsFirst)
+        group(u"Commands"_s, commands, commands.size());
     setRows(std::move(rows));
 }
 
