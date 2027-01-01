@@ -415,6 +415,30 @@ private Q_SLOTS:
         QCOMPARE(bar.rowOf(s.at(u"child/grandchild"_s)), -1);
     }
 
+    void sidebarKeepsTheCurrentFolderWhenTheTreeChanges()
+    {
+        Shell s(AppContext::Options{.cacheDir = {}, .autoIndex = false, .persist = false}, true);
+        for (const char *name : {"a", "b", "c", "d"})
+            QDir(s.root).mkdir(QString::fromLatin1(name));
+        QVERIFY(s.open(s.root));
+        s.context->refreshDrives();
+        Sidebar &bar = s.window->sidebar();
+        QTRY_VERIFY(bar.rowOf(s.root) >= 0);
+        bar.setExpanded(bar.rowOf(s.root), true);
+        QTRY_VERIFY(bar.rowOf(s.at(u"d"_s)) >= 0);
+        QTRY_VERIFY(s.window->page().controller().isWatching());
+        bar.setCurrent(bar.rowOf(s.at(u"c"_s)));
+        QDir(s.root).rmdir(u"a"_s);
+        QTRY_COMPARE(bar.rowOf(s.at(u"a"_s)), -1);
+        QCOMPARE(bar.pathAt(bar.current()), s.at(u"c"_s));
+        bar.setCurrent(bar.rowOf(s.at(u"d"_s))); // the last one: its old row does not exist afterwards
+        QDir(s.root).rmdir(u"b"_s);
+        QTRY_COMPARE(bar.rowOf(s.at(u"b"_s)), -1);
+        QCOMPARE(bar.pathAt(bar.current()), s.at(u"d"_s));
+        bar.setExpanded(bar.rowOf(s.root), false); // takes the current row away
+        QCOMPARE(bar.pathAt(bar.current()), s.root);
+    }
+
     void slowTreeAndCompletionDoNotBlock()
     {
         std::atomic<int> entered = 0;

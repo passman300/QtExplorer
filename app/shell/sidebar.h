@@ -89,5 +89,6 @@ private:
     std::vector<Row> rows_;
     std::map<std::string, std::unique_ptr<Node>> drives_; // open drives by root
     QString currentPath_;
+    std::pair<QString, Kind> kept_{{}, Kind::Heading}; // the current row; the rows cannot tell once a folder has changed
     bool showHidden_ = false, showFiles_ = false, pressedChevron_ = false;
 };

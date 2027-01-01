@@ -38,6 +38,10 @@ Sidebar::Sidebar(AppContext &ctx, QWidget *parent) : VirtualView(parent), ctx_(c
     layout();
     connect(&Theme::instance(), &Theme::changed, this, layout);
     connect(&ctx, &AppContext::drivesChanged, this, &Sidebar::flatten);
+    connect(this, &VirtualView::selectionChanged, this, [this] {
+        if (current() >= 0)
+            kept_ = {pathAt(current()), rows_[size_t(current())].kind};
+    });
     connect(this, &VirtualView::activated, this, &Sidebar::open);
     connect(this, &VirtualView::middleClicked, this, [this](int row) { open(row, Qt::ControlModifier); });
     connect(this, &VirtualView::contextMenuRequested, this, [this](QPoint at, int row) {
@@ -49,8 +53,7 @@ Sidebar::Sidebar(AppContext &ctx, QWidget *parent) : VirtualView(parent), ctx_(c
 
 void Sidebar::flatten()
 {
-    const QString keep = current() >= 0 ? pathAt(current()) : QString();
-    const Kind keepKind = keep.isEmpty() ? Kind::Heading : rows_[size_t(current())].kind;
+    const auto [keep, keepKind] = kept_; // the folders behind rows_ may be other ones by now
     const int scroll = verticalScrollBar()->value();
     rows_.clear();
     rows_.push_back({Kind::Heading, 0, 0});
@@ -75,13 +78,18 @@ void Sidebar::flatten()
     setCount(int(rows_.size()));
     verticalScrollBar()->setValue(scroll);
     // The home folder can be a place and a folder in the tree: stay on the one that was current.
-    int row = keep.isEmpty() ? -1 : rowOf(keep);
-    for (int i = row; i >= 0 && i < int(rows_.size()); ++i) {
-        if (rows_[size_t(i)].kind == keepKind && pathAt(i) == keep) {
-            row = i;
-            break;
+    const auto find = [this](const QString &path, auto fits) {
+        const int first = path.isEmpty() ? -1 : rowOf(path);
+        for (int i = first; i >= 0 && i < int(rows_.size()); ++i) {
+            if (fits(rows_[size_t(i)].kind) && pathAt(i) == path)
+                return i;
         }
-    }
+        return first;
+    };
+    int row = find(keep, [&](Kind k) { return k == keepKind; });
+    // It was deleted, or its parent was closed: stay on the nearest folder above it.
+    for (QString up = parentOf(keep); row < 0 && keepKind == Kind::Child && !up.isEmpty(); up = parentOf(up))
+        row = find(up, [](Kind k) { return k == Kind::Drive || k == Kind::Child; });
     if (row >= 0) {
         IndexRanges one;
         one.add(row, row + 1);
