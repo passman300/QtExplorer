@@ -40,6 +40,16 @@ endif()
 
 find_package(Threads REQUIRED)
 
+if(WIN32)
+    enable_language(RC)
+    function(qtx_use_manifest target) # app.rc holds the manifest, so the linker must not add its own
+        target_sources(${target} PRIVATE ${CMAKE_SOURCE_DIR}/app/app.rc)
+        if(MSVC)
+            target_link_options(${target} PRIVATE /MANIFEST:NO)
+        endif()
+    endfunction()
+endif()
+
 add_subdirectory(engine)
 if(WIN32 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/helper/CMakeLists.txt)
     add_subdirectory(helper)

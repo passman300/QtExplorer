@@ -1028,6 +1028,8 @@ TEST(ops, real_long_paths)
     CHECK_EQ(readFile(dst + "/f.txt"), "far down");
     r = t.run(request(OpKind::Copy, {t.dir / "deep"}, dst));
     std::printf("  copy of the whole tree: why %d, %llu problems\n", int(why(r)), (unsigned long long)r.problemCount);
+    for (const OpItem &p : r.problems)
+        std::printf("    why %d os %x: %s -> %s\n", int(p.why), p.status.os, p.from.c_str(), p.to.c_str());
     CHECK(tree(dst + "/deep") == tree(t.dir / "deep"));
     r = t.run(renameTo(file, "g.txt"));
     std::printf("  rename: why %d\n", int(why(r)));

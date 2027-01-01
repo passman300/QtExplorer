@@ -48,7 +48,7 @@ class TestWorkspace : public QObject {
     MainWindow &window() const { return *shell_->window; }
     Workspace &all() const { return *Workspace::of(window()); }
     Overlay &overlay() const { return all().overlay(); }
-    QString at(const QString &name) const { return shell_->root + u'/' + name; }
+    QString at(const QString &name) const { return shell_->at(name); }
     bool has(const QString &name) const { return QFileInfo::exists(at(name)); }
     bool shows(const QString &name) const { return window().view().indexOfName(name) >= 0; }
     void select(const QString &name)

@@ -22,7 +22,7 @@ class TestOps : public QObject {
     std::unique_ptr<QWidget> window_;
     OpsController *ops_ = nullptr;
 
-    QString at(const QString &p) const { return dir_->filePath(p); }
+    QString at(const QString &p) const { return QDir::toNativeSeparators(dir_->filePath(p)); }
     void write(const QString &p, const QByteArray &data)
     {
         QDir().mkpath(QFileInfo(at(p)).path());
@@ -120,7 +120,11 @@ private Q_SLOTS:
 
     void clipboardFormats()
     {
+#ifdef Q_OS_WIN
+        const QStringList paths{u"C:\\tmp\\a b%#\u00e9.txt"_s, u"\\\\server\\share\\\u5199\u771f"_s};
+#else
         const QStringList paths{u"/tmp/a b%#\u00e9.txt"_s, u"/tmp/"_s + QChar(0xDCFF)}; // the second: byte FF
+#endif
         const std::unique_ptr<QMimeData> cut(clipboard::make(paths, clipboard::Intent::Cut));
         QCOMPARE(clipboard::read(cut.get()).paths, paths);
         QVERIFY(clipboard::read(cut.get()).cut);
@@ -209,8 +213,14 @@ private Q_SLOTS:
         QVERIFY(settled());
         QCOMPARE(message.last()[0].toString(), u"Deleted 2 items"_s);
         QVERIFY(!QFile::exists(at(u"a"_s)));
+#ifdef Q_OS_WIN // the Recycle Bin itself is the way back, so no undo may be offered
+        QVERIFY(!message.last()[1].toBool() && !ops_->canUndo());
+        write(u"a"_s, "1");
+        write(u"b"_s, "2");
+#else
         ops_->undo();
         QVERIFY(settled());
+#endif
         QCOMPARE(read(u"a"_s) + read(u"b"_s), QByteArray("12"));
 
         ops_->deleteForever({at(u"a"_s)});
@@ -232,7 +242,14 @@ private Q_SLOTS:
     void noBinAsksBeforeDeleting()
     {
         write(u"xdg/Trash/files/x"_s, "1"); // what is in the bin cannot go there again
-        ops_->recycle({at(u"xdg/Trash/files/x"_s)});
+        QString path = at(u"xdg/Trash/files/x"_s);
+#ifdef Q_OS_WIN // and a network share has no bin: C:\... through the administrator's share
+        path = u"\\\\localhost\\"_s + path[0] + u'$' + path.mid(2);
+        if (!QFile::exists(path) && !qEnvironmentVariableIsSet("QTX_REAL_WINDOWS"))
+            QSKIP("needs an administrator, whom Windows gives the share C$");
+        QVERIFY(QFile::exists(path));
+#endif
+        ops_->recycle({path});
         OpDialog *d = dialog();
         QVERIFY(d);
         QVERIFY(QFile::exists(at(u"xdg/Trash/files/x"_s)));

@@ -149,7 +149,7 @@ bool listingIsStale(const std::string &path, const Node &mft)
     CloseHandle(h);
     const uint64_t size = mft.attrs & kDir ? 0 : (uint64_t(f.nFileSizeHigh) << 32) | f.nFileSizeLow;
     const uint64_t ticks = (uint64_t(f.ftLastWriteTime.dwHighDateTime) << 32) | f.ftLastWriteTime.dwLowDateTime;
-    return ok && size == mft.size && (int64_t(ticks) - 116444736000000000) / 10000 == mft.mtimeMs;
+    return ok && size == mft.size && (int64_t(ticks) - 116444736000000000) / 10000000 == mft.mtimeMs / 1000;
 }
 
 // Number of differences; says what the first ones are.

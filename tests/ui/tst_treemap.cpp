@@ -92,7 +92,7 @@ private Q_SLOTS:
         QStandardPaths::setTestModeEnabled(true);
         Theme::install(*qApp);
         Theme::instance().setMode(Theme::Mode::Light);
-        tree_ = QDir(dir_.path()).canonicalPath() + QStringLiteral("/tree");
+        tree_ = QDir::toNativeSeparators(QDir(dir_.path()).canonicalPath() + QStringLiteral("/tree"));
         file(QStringLiteral("video/film.mp4"), 900'000);
         file(QStringLiteral("video/clip.mov"), 300'000);
         file(QStringLiteral("docs/report.pdf"), 400'000);
@@ -100,7 +100,7 @@ private Q_SLOTS:
         file(QStringLiteral("backup.zip"), 500'000);
         for (int i = 0; i < 30; ++i)
             file(QStringLiteral("tiny%1.txt").arg(i), 1);
-        QDir().mkpath(tree_ + QStringLiteral("/empty"));
+        QDir().mkpath(QDir::toNativeSeparators(tree_ + QStringLiteral("/empty")));
         jobs_.emplace([](qtx::Task t) { QMetaObject::invokeMethod(qApp, std::move(t), Qt::QueuedConnection); });
         index_.emplace(*jobs_, (dir_.path() + QStringLiteral("/cache")).toStdString(), [this](const qtx::VolumeState &s) {
             states_.push_back(s);
@@ -212,7 +212,7 @@ private Q_SLOTS:
         TreemapView view(*index_);
         view.resize(400, 300);
         view.show();
-        view.setFolder(tree_ + QStringLiteral("/empty"));
+        view.setFolder(QDir::toNativeSeparators(tree_ + QStringLiteral("/empty")));
         QTRY_COMPARE(view.stateText(), QStringLiteral("Nothing here takes up space."));
     }
 
@@ -221,7 +221,7 @@ private Q_SLOTS:
         TreemapView view(*index_);
         view.resize(400, 300);
         view.show();
-        view.setFolder(tree_ + QStringLiteral("/nope"));
+        view.setFolder(QDir::toNativeSeparators(tree_ + QStringLiteral("/nope")));
         QTRY_COMPARE(view.stateText(), QStringLiteral("Measuring nope…"));
         qtx::VolumeState failed;
         failed.root = tree_.toStdString();
@@ -248,17 +248,17 @@ private Q_SLOTS:
         QVERIFY(hovered.last()[0].toString().startsWith(QStringLiteral("film.mp4, ") + formatSize(900'000)));
 
         QTest::mouseClick(&view, Qt::LeftButton, {}, centre(view, zip));
-        QCOMPARE(view.selectedPath(), tree_ + QStringLiteral("/backup.zip"));
+        QCOMPARE(view.selectedPath(), QDir::toNativeSeparators(tree_ + QStringLiteral("/backup.zip")));
         QCOMPARE(selected.last()[0].toString(), view.selectedPath());
         QTest::mouseDClick(&view, Qt::LeftButton, {}, centre(view, film));
-        QCOMPARE(openFile.last()[0].toString(), tree_ + QStringLiteral("/video/film.mp4"));
+        QCOMPARE(openFile.last()[0].toString(), QDir::toNativeSeparators(tree_ + QStringLiteral("/video/film.mp4")));
         QTest::mouseDClick(&view, Qt::LeftButton, {}, centre(view, docs));
-        QCOMPARE(openFolder.last()[0].toString(), tree_ + QStringLiteral("/docs"));
+        QCOMPARE(openFolder.last()[0].toString(), QDir::toNativeSeparators(tree_ + QStringLiteral("/docs")));
 
         // From a folder's header the arrows lead into it, and to every item in the end.
         view.selectTile(-1);
         QTest::keyClick(&view, Qt::Key_Right);
-        QCOMPARE(view.selectedPath(), tree_ + QStringLiteral("/video/film.mp4")); // the largest
+        QCOMPARE(view.selectedPath(), QDir::toNativeSeparators(tree_ + QStringLiteral("/video/film.mp4"))); // the largest
         QSet<int> reached{view.selectedTile()};
         QVector<int> open{view.selectedTile()};
         while (!open.isEmpty()) {
@@ -280,7 +280,7 @@ private Q_SLOTS:
         QCOMPARE(openFolder.count(), 1);
         QContextMenuEvent event(QContextMenuEvent::Keyboard, QPoint(0, 0), QPoint(0, 0));
         QCoreApplication::sendEvent(&view, &event);
-        QCOMPARE(menu.last()[1].toString(), tree_ + QStringLiteral("/docs"));
+        QCOMPARE(menu.last()[1].toString(), QDir::toNativeSeparators(tree_ + QStringLiteral("/docs")));
 
         // Backspace and Alt+Left go on to the window.
         QWidget window;
@@ -312,7 +312,7 @@ private Q_SLOTS:
         QTRY_VERIFY(mapReady(view));
         view.selectTile(tile(view, "report.pdf"));
         const QString path = view.selectedPath();
-        QVERIFY(path.endsWith(QStringLiteral("/docs/report.pdf")));
+        QVERIFY(path.endsWith(QDir::toNativeSeparators(QStringLiteral("/docs/report.pdf"))));
         view.resize(700, 500);
         QTRY_VERIFY(mapReady(view));
         QCOMPARE(view.selectedTile(), tile(view, "report.pdf"));
@@ -368,7 +368,7 @@ private Q_SLOTS:
             view.resize(500 + i, 400);
             view.show();
             view.setFolder(tree_);
-            view.setFolder(tree_ + QStringLiteral("/docs"));
+            view.setFolder(QDir::toNativeSeparators(tree_ + QStringLiteral("/docs")));
             view.setScheme(TreemapView::Scheme(i % 4));
             QTest::qWait(i);
         }
@@ -477,7 +477,7 @@ private Q_SLOTS:
                     mode == Theme::Mode::Dark ? QStringLiteral("dark") : QStringLiteral("light")));
             }
         }
-        view.setFolder(tree_ + QStringLiteral("/empty"));
+        view.setFolder(QDir::toNativeSeparators(tree_ + QStringLiteral("/empty")));
         QTRY_VERIFY(!view.stateText().isEmpty());
         view.grab().save(out + QStringLiteral("/treemap-empty-dark.png"));
         Theme::instance().setMode(Theme::Mode::Light);

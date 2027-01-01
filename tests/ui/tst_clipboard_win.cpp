@@ -166,9 +166,12 @@ private Q_SLOTS:
                 clipboard::make({path}, cut ? clipboard::Intent::Cut : clipboard::Intent::Copy));
             QVERIFY(shellPaste(folder, hwnd()));
             QFile pasted(folder + u"\\to explorer.txt"_s);
-            QTRY_VERIFY_WITH_TIMEOUT(pasted.open(QIODevice::ReadOnly), 20000);
-            QCOMPARE(pasted.readAll(), QByteArray("hello"));
-            pasted.close();
+            const auto content = [&] {
+                const QByteArray data = pasted.open(QIODevice::ReadOnly) ? pasted.readAll() : QByteArray();
+                pasted.close();
+                return data;
+            };
+            QTRY_COMPARE_WITH_TIMEOUT(content(), QByteArray("hello"), 20000);
             QTRY_COMPARE_WITH_TIMEOUT(QFile::exists(path), !cut, 20000);
         }
     }

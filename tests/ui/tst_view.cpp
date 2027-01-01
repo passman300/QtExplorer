@@ -1,7 +1,9 @@
+#include "core/os.h"
 #include "view/fileview.h"
 #include "view/format.h"
 #include "theme/icons.h"
 
+#include <QDir>
 #include <QAccessible>
 #include <QLineEdit>
 #include <QMimeData>
@@ -18,7 +20,7 @@ namespace {
 qtx::ListingPtr listing(const std::vector<std::string> &names, size_t folders = 0)
 {
     auto l = std::make_shared<qtx::DirListing>();
-    l->path = "/folder";
+    l->path = qtx::normalizePath("/folder");
     for (size_t i = 0; i < names.size(); ++i) {
         qtx::Entry e{};
         e.nameOff = uint32_t(l->names.size());
@@ -111,7 +113,12 @@ private Q_SLOTS:
 
     void nativeTextRoundTrips()
     {
-        for (const std::string &text : {std::string("plain"), std::string("\xC3\xBC\xE5\x86\x99\xF0\x9F\x98\x80"), std::string("bad\xFF\xC3name"), std::string("\xE9")})
+#ifdef Q_OS_WIN // names are UTF-16 there, and what may be odd is half a surrogate pair
+        const std::string odd[] = {"bad\xED\xA0\x80name", "\xED\xB3\xBF"};
+#else
+        const std::string odd[] = {"bad\xFF\xC3name", "\xE9"};
+#endif
+        for (const std::string &text : {std::string("plain"), std::string("\xC3\xBC\xE5\x86\x99\xF0\x9F\x98\x80"), odd[0], odd[1]})
             QCOMPARE(toNative(toQString(text)), text);
         QCOMPARE(formatSize(0), u"0 bytes"_s);
         QCOMPARE(formatSize(1), u"1 byte"_s);
@@ -262,7 +269,7 @@ private Q_SLOTS:
         edit->setText(u"picture.jpg"_s);
         QTest::keyClick(edit, Qt::Key_Return);
         QCOMPARE(spy.count(), 1);
-        QCOMPARE(spy[0], (QVariantList{u"/folder/photo.jpg"_s, u"picture.jpg"_s}));
+        QCOMPARE(spy[0], (QVariantList{QDir::toNativeSeparators(u"/folder/photo.jpg"_s), u"picture.jpg"_s}));
         QVERIFY(!view.isRenaming());
         // The whole name of a folder is selected, and Esc gives up.
         view.beginRename(0);
@@ -271,7 +278,7 @@ private Q_SLOTS:
         QTest::keyClick(edit, Qt::Key_Escape);
         QVERIFY(!view.isRenaming());
         QCOMPARE(spy.count(), 1);
-        view.showRenameError(u"/folder/zeta"_s, u"A file with this name already exists."_s);
+        view.showRenameError(QDir::toNativeSeparators(u"/folder/zeta"_s), u"A file with this name already exists."_s);
         QVERIFY(view.isRenaming());
         // The item goes away while it is edited.
         view.showFolder(snapshot(listing({"photo.jpg"}), view.snapshot()), false);
@@ -300,10 +307,10 @@ private Q_SLOTS:
         drop(view.viewRect(0).center(), {});
         QCOMPARE(spy.count(), 1);
         QCOMPARE(spy[0][1].value<Qt::DropAction>(), Qt::MoveAction);
-        QCOMPARE(spy[0][2].toString(), u"/folder/into"_s);
+        QCOMPARE(spy[0][2].toString(), QDir::toNativeSeparators(u"/folder/into"_s));
         drop({300, 200}, Qt::ControlModifier);
         QCOMPARE(spy[1][1].value<Qt::DropAction>(), Qt::CopyAction);
-        QCOMPARE(spy[1][2].toString(), u"/folder"_s);
+        QCOMPARE(spy[1][2].toString(), QDir::toNativeSeparators(u"/folder"_s));
         // Into itself, and to where it already is.
         mime.setUrls({QUrl::fromLocalFile(u"/folder/into"_s)});
         drop(view.viewRect(0).center(), {});
@@ -327,7 +334,7 @@ private Q_SLOTS:
         view.showFolder(snapshot(listing(numbered(5000))), true);
         QTRY_VERIFY(!wanted.isEmpty());
         QVERIFY(wanted.size() < 60);
-        QCOMPARE(wanted[0].path, u"/folder/file 0.txt"_s);
+        QCOMPARE(wanted[0].path, QDir::toNativeSeparators(u"/folder/file 0.txt"_s));
         QCOMPARE(wanted[0].px, 96);
         const QImage image = view.viewport()->grab().toImage();
         QCOMPARE(image.pixelColor(view.viewRect(0).center().x(), view.viewRect(0).y() + 54), QColor(Qt::red));

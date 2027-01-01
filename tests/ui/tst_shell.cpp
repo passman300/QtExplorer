@@ -4,6 +4,7 @@
 #include "ops/opscontroller.h"
 #include "ops/opwidgets.h"
 #include "overlay/overlay.h"
+#include "core/os.h"
 #include "shell/addressbar.h"
 #include "treemap/treemapview.h"
 #include "shell/sidebar.h"
@@ -51,7 +52,7 @@ private:
 AppContext::Lister slowLister(std::atomic<int> *entered, std::atomic<bool> *release)
 {
     return [=](std::string path, const qtx::CancelToken &token, const std::function<void(qtx::ListEvent)> &sink) {
-        if (path.ends_with("/slow")) {
+        if (path.ends_with(qtx::kSeparator + std::string("slow"))) {
             ++*entered;
             for (int i = 0; i < 500 && !*release; ++i)
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -63,7 +64,7 @@ AppContext::Lister slowLister(std::atomic<int> *entered, std::atomic<bool> *rele
 AppContext::Lister failingLister(qtx::Status status)
 {
     return [status](std::string path, const qtx::CancelToken &token, const std::function<void(qtx::ListEvent)> &sink) {
-        if (!path.ends_with("/bad"))
+        if (!path.ends_with(qtx::kSeparator + std::string("bad")))
             return qtx::listDirectory(path, token, sink);
         auto listing = std::make_shared<qtx::DirListing>();
         listing->path = path;
@@ -83,8 +84,8 @@ private Q_SLOTS:
         Shell s;
         QDir(s.root).mkpath(u"a/b"_s);
         for (int i = 0; i < 100; ++i)
-            writeFile(s.root + u"/a/f%1"_s.arg(i), i);
-        QVERIFY(s.open(s.root + u"/a"_s));
+            writeFile(s.at(u"a/f%1"_s.arg(i)), i);
+        QVERIFY(s.open(s.at(u"a"_s)));
         FileView &view = s.window->view();
         QCOMPARE(view.count(), 101);
         QTRY_VERIFY(s.window->status().timing().startsWith(u"Opened in "));
@@ -92,17 +93,17 @@ private Q_SLOTS:
         view.setCurrent(80);
         const int scroll = view.verticalScrollBar()->value();
         QVERIFY(scroll > 0);
-        QVERIFY(s.open(s.root + u"/a/b"_s));
+        QVERIFY(s.open(s.at(u"a/b"_s)));
         QVERIFY(s.window->page().showsState());
         QCOMPARE(s.window->page().state().content().title, u"This folder is empty"_s);
         QVERIFY(s.window->commands().run(u"back"));
-        QVERIFY(s.settled(s.root + u"/a"_s));
+        QVERIFY(s.settled(s.at(u"a"_s)));
         QCOMPARE(view.current(), 80);
         QCOMPARE(view.verticalScrollBar()->value(), scroll);
         QVERIFY(s.window->commands().run(u"forward"));
-        QVERIFY(s.settled(s.root + u"/a/b"_s));
+        QVERIFY(s.settled(s.at(u"a/b"_s)));
         QVERIFY(s.window->commands().run(u"up"));
-        QVERIFY(s.settled(s.root + u"/a"_s));
+        QVERIFY(s.settled(s.at(u"a"_s)));
         QCOMPARE(view.nameAt(view.current()), u"b"_s); // where we came from
         QVERIFY(!CommandRegistry::isEnabled(*s.window->commands().find(u"forward")));
     }
@@ -114,19 +115,19 @@ private Q_SLOTS:
         Shell s(slowLister(&entered, &release));
         QDir(s.root).mkpath(u"slow"_s);
         QDir(s.root).mkpath(u"fast"_s);
-        writeFile(s.root + u"/slow/stale"_s, 1);
-        writeFile(s.root + u"/fast/fresh"_s, 1);
+        writeFile(s.at(u"slow/stale"_s), 1);
+        writeFile(s.at(u"fast/fresh"_s), 1);
         QVERIFY(s.open(s.root));
         QTest::qWait(50);
         QSignalSpy published(&s.window->page().controller(), &TabController::published);
         StallMeter meter;
-        s.window->openPath(s.root + u"/slow"_s);
+        s.window->openPath(s.at(u"slow"_s));
         QTRY_COMPARE(entered.load(), 1);
         QCOMPARE(s.window->status().message(), QString()); // nothing before 150 ms
         QCOMPARE(s.window->view().folder(), s.root);       // the old rows stay
         QTRY_COMPARE(s.window->status().message(), u"Opening slow…"_s);
         QTest::keyClick(&s.window->view(), Qt::Key_Down); // still usable
-        QVERIFY(s.open(s.root + u"/fast"_s));
+        QVERIFY(s.open(s.at(u"fast"_s)));
         release = true;
         QTest::qWait(150);
         QVERIFY2(meter.worst() < 50, qPrintable(QString::number(meter.worst())));
@@ -182,9 +183,9 @@ private Q_SLOTS:
         Shell s(slowLister(&entered, &release));
         QDir(s.root).mkpath(u"slow"_s);
         QVERIFY(s.open(s.root));
-        s.window->openPath(s.root + u"/slow"_s);
+        s.window->openPath(s.at(u"slow"_s));
         QTRY_COMPARE(entered.load(), 1);
-        QCOMPARE(s.window->addressBar().path(), s.root + u"/slow"_s);
+        QCOMPARE(s.window->addressBar().path(), s.at(u"slow"_s));
         s.window->view().setFocus();
         s.window->view().clearSelection();
         QTest::keyClick(&s.window->view(), Qt::Key_Escape);
@@ -193,7 +194,7 @@ private Q_SLOTS:
         release = true;
         // The old folder is watched again.
         QTRY_VERIFY(s.window->page().controller().isWatching());
-        writeFile(s.root + u"/new"_s, 1);
+        writeFile(s.at(u"new"_s), 1);
         QTRY_COMPARE_WITH_TIMEOUT(s.window->view().count(), 2, 1000);
     }
 
@@ -201,12 +202,12 @@ private Q_SLOTS:
     {
         Shell s;
         QDir(s.root).mkpath(u"parent/gone"_s);
-        writeFile(s.root + u"/parent/gone/one"_s, 1);
-        QVERIFY(s.open(s.root + u"/parent/gone"_s));
+        writeFile(s.at(u"parent/gone/one"_s), 1);
+        QVERIFY(s.open(s.at(u"parent/gone"_s)));
         QTRY_VERIFY(s.window->page().controller().isWatching());
-        writeFile(s.root + u"/parent/gone/two"_s, 1);
+        writeFile(s.at(u"parent/gone/two"_s), 1);
         QTRY_COMPARE_WITH_TIMEOUT(s.window->view().count(), 2, 1000);
-        QDir(s.root + u"/parent"_s).removeRecursively();
+        QDir(s.at(u"parent"_s)).removeRecursively();
         QTRY_VERIFY(s.window->page().showsState());
         QTRY_COMPARE(s.window->page().state().content().title, u"gone isn't there any more"_s);
         QCOMPARE(s.window->page().state().content().body, u"It may have been moved, renamed or deleted."_s);
@@ -233,7 +234,7 @@ private Q_SLOTS:
         Shell s(failingLister({qtx::Err(error), 5}));
         QDir(s.root).mkpath(u"bad"_s);
         QVERIFY(s.open(s.root));
-        QVERIFY(s.open(s.root + u"/bad"_s));
+        QVERIFY(s.open(s.at(u"bad"_s)));
         const StatePanel::Content &content = s.window->page().state().content();
         QCOMPARE(content.title, title);
         QStringList texts;
@@ -252,8 +253,8 @@ private Q_SLOTS:
     {
         Shell s;
         QDir(s.root).mkpath(u"h"_s);
-        writeFile(s.root + u"/h/.one"_s, 1);
-        QVERIFY(s.open(s.root + u"/h"_s));
+        writeFile(s.at(u"h/.one"_s), 1);
+        QVERIFY(s.open(s.at(u"h"_s)));
         QCOMPARE(s.window->page().state().content().title, u"Only hidden items here"_s);
         auto *show = s.window->page().findChild<QPushButton *>();
         QVERIFY(show);
@@ -276,7 +277,7 @@ private Q_SLOTS:
         // Leaving the folder drops the filter.
         QTest::keyClicks(&s.window->filterField(), u"rep"_s);
         QTRY_COMPARE(s.window->view().count(), 2);
-        QVERIFY(s.open(s.root + u"/h"_s));
+        QVERIFY(s.open(s.at(u"h"_s)));
         QCOMPARE(s.window->filterField().text(), QString());
         QCOMPARE(s.window->view().count(), 1);
     }
@@ -286,20 +287,20 @@ private Q_SLOTS:
         Shell s;
         QDir(s.root).mkpath(u"x/src"_s);
         QDir(s.root).mkpath(u"y/src"_s);
-        QVERIFY(s.open(s.root + u"/x/src"_s));
-        s.window->openInNewTab(s.root + u"/y/src"_s, true);
-        QVERIFY(s.settled(s.root + u"/y/src"_s));
+        QVERIFY(s.open(s.at(u"x/src"_s)));
+        s.window->openInNewTab(s.at(u"y/src"_s), true);
+        QVERIFY(s.settled(s.at(u"y/src"_s)));
         QCOMPARE(s.window->tabStrip().title(0), u"src (x)"_s);
         QCOMPARE(s.window->tabStrip().title(1), u"src (y)"_s);
         QTest::keyClick(s.window.data(), Qt::Key_1, Qt::ControlModifier);
         QCOMPARE(s.window->tabStrip().current(), 0);
-        QCOMPARE(s.window->addressBar().path(), s.root + u"/x/src"_s);
+        QCOMPARE(s.window->addressBar().path(), s.at(u"x/src"_s));
         QTest::keyClick(s.window.data(), Qt::Key_W, Qt::ControlModifier);
         QCOMPARE(s.window->tabStrip().count(), 1);
         QCOMPARE(s.window->tabStrip().title(0), u"src"_s);
         QTest::keyClick(s.window.data(), Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier);
         QCOMPARE(s.window->tabStrip().count(), 2);
-        QCOMPARE(s.window->addressBar().path(), s.root + u"/x/src"_s);
+        QCOMPARE(s.window->addressBar().path(), s.at(u"x/src"_s));
         s.window->commands().run(u"closeTab");
         s.window->commands().run(u"closeTab"); // the last one closes the window
         QTRY_VERIFY(!s.window);
@@ -310,36 +311,36 @@ private Q_SLOTS:
         Shell s;
         QDir(s.root).mkpath(u"alpha one"_s);
         QDir(s.root).mkpath(u"alpha two"_s);
-        writeFile(s.root + u"/alpha.txt"_s, 1);
+        writeFile(s.at(u"alpha.txt"_s), 1);
         QVERIFY(s.open(s.root));
         QTest::keyClick(s.window.data(), Qt::Key_L, Qt::ControlModifier);
         AddressBar &bar = s.window->addressBar();
         QVERIFY(bar.isEditing());
         QCOMPARE(bar.field()->selectedText(), s.root);
-        QTest::keyClicks(bar.field(), s.root + u"/ALPHA"_s);
-        QTRY_COMPARE(bar.suggestions(), (QStringList{s.root + u"/alpha one"_s, s.root + u"/alpha two"_s})); // folders only
+        QTest::keyClicks(bar.field(), s.at(u"ALPHA"_s));
+        QTRY_COMPARE(bar.suggestions(), (QStringList{s.at(u"alpha one"_s), s.at(u"alpha two"_s)})); // folders only
         QTest::keyClick(bar.field(), Qt::Key_Down);
         QTest::keyClick(bar.field(), Qt::Key_Down);
         QTest::keyClick(bar.field(), Qt::Key_Tab);
-        QCOMPARE(bar.field()->text(), s.root + u"/alpha two/"_s);
+        QCOMPARE(bar.field()->text(), s.at(u"alpha two/"_s));
         QTest::keyClicks(bar.field(), u"nope"_s);
         QTest::keyClick(bar.field(), Qt::Key_Return);
         QTRY_COMPARE(bar.error(), u"No folder or file at this path."_s);
         QVERIFY(bar.field()->text().endsWith(u"nope"));
         bar.field()->setText(u"\"alpha one\""_s);
         QTest::keyClick(bar.field(), Qt::Key_Return);
-        QVERIFY(s.settled(s.root + u"/alpha one"_s));
+        QVERIFY(s.settled(s.at(u"alpha one"_s)));
         QVERIFY(!bar.isEditing());
         s.window->commands().run(u"editAddress");
         QTest::keyClick(bar.field(), Qt::Key_Escape);
         QVERIFY(!bar.isEditing());
-        QCOMPARE(bar.path(), s.root + u"/alpha one"_s);
+        QCOMPARE(bar.path(), s.at(u"alpha one"_s));
 
         qputenv("QTX_TEST_DIR", "/from/env");
-        QCOMPARE(AddressBar::expand(u"%QTX_TEST_DIR%/x"_s, u"/"_s), u"/from/env/x"_s);
-        QCOMPARE(AddressBar::expand(u"%NOT_SET_AT_ALL%"_s, u"/b"_s), u"/b/%NOT_SET_AT_ALL%"_s);
-        QCOMPARE(AddressBar::expand(u"~"_s, u"/"_s), QDir::homePath());
-        QCOMPARE(AddressBar::expand(u"../c"_s, u"/a/b"_s), u"/a/c"_s);
+        QCOMPARE(AddressBar::expand(u"%QTX_TEST_DIR%/x"_s, u"/"_s), QDir::toNativeSeparators(u"/from/env/x"_s));
+        QCOMPARE(AddressBar::expand(u"%NOT_SET_AT_ALL%"_s, u"/b"_s), QDir::toNativeSeparators(u"/b/%NOT_SET_AT_ALL%"_s));
+        QCOMPARE(AddressBar::expand(u"~"_s, u"/"_s), QDir::toNativeSeparators(QDir::homePath()));
+        QCOMPARE(AddressBar::expand(u"../c"_s, u"/a/b"_s), QDir::toNativeSeparators(u"/a/c"_s));
     }
 
     void sidebarTree()
@@ -348,7 +349,7 @@ private Q_SLOTS:
         std::atomic<bool> release = true;
         Shell s(slowLister(&entered, &release));
         QDir(s.root).mkpath(u"child/grandchild"_s);
-        writeFile(s.root + u"/file"_s, 1);
+        writeFile(s.at(u"file"_s), 1);
         QSignalSpy drives(s.context.get(), &AppContext::drivesChanged);
         s.context->refreshDrives();
         QTRY_VERIFY(drives.count() > 0);
@@ -366,21 +367,21 @@ private Q_SLOTS:
             QTRY_VERIFY2(bar.rowOf(step) >= 0, qPrintable(step));
             bar.setExpanded(bar.rowOf(step), true);
         }
-        QTRY_VERIFY(bar.rowOf(s.root + u"/child"_s) >= 0);
-        QCOMPARE(bar.rowOf(s.root + u"/file"_s), -1);
+        QTRY_VERIFY(bar.rowOf(s.at(u"child"_s)) >= 0);
+        QCOMPARE(bar.rowOf(s.at(u"file"_s)), -1);
         s.window->commands().run(u"sidebarFiles");
-        QVERIFY(bar.rowOf(s.root + u"/file"_s) >= 0);
+        QVERIFY(bar.rowOf(s.at(u"file"_s)) >= 0);
         // A new folder shows up because the list on the right read it.
         QTRY_VERIFY(s.window->page().controller().isWatching());
         QDir(s.root).mkdir(u"later"_s);
-        QTRY_VERIFY(bar.rowOf(s.root + u"/later"_s) >= 0);
-        QTest::mouseClick(bar.viewport(), Qt::LeftButton, {}, [&] { bar.scrollTo(bar.rowOf(s.root + u"/child"_s)); return bar.viewRect(bar.rowOf(s.root + u"/child"_s)).center(); }());
-        QVERIFY(s.settled(s.root + u"/child"_s));
+        QTRY_VERIFY(bar.rowOf(s.at(u"later"_s)) >= 0);
+        QTest::mouseClick(bar.viewport(), Qt::LeftButton, {}, [&] { bar.scrollTo(bar.rowOf(s.at(u"child"_s))); return bar.viewRect(bar.rowOf(s.at(u"child"_s))).center(); }());
+        QVERIFY(s.settled(s.at(u"child"_s)));
         bar.setFocus();
         QTest::keyClick(&bar, Qt::Key_Right);
-        QTRY_VERIFY(bar.rowOf(s.root + u"/child/grandchild"_s) >= 0);
+        QTRY_VERIFY(bar.rowOf(s.at(u"child/grandchild"_s)) >= 0);
         QTest::keyClick(&bar, Qt::Key_Left);
-        QCOMPARE(bar.rowOf(s.root + u"/child/grandchild"_s), -1);
+        QCOMPARE(bar.rowOf(s.at(u"child/grandchild"_s)), -1);
     }
 
     void slowTreeAndCompletionDoNotBlock()
@@ -393,7 +394,7 @@ private Q_SLOTS:
         QTest::qWait(50);
         StallMeter meter;
         s.window->addressBar().edit();
-        QTest::keyClicks(s.window->addressBar().field(), s.root + u"/slow/"_s);
+        QTest::keyClicks(s.window->addressBar().field(), s.at(u"slow/"_s));
         QTRY_VERIFY(entered >= 1);
         QTest::qWait(100);
         QTest::keyClick(s.window->addressBar().field(), Qt::Key_Escape);
@@ -411,18 +412,18 @@ private Q_SLOTS:
         qputenv("XDG_DATA_HOME", s.dir.path().toUtf8()); // for the trash
         Workspace &all = *Workspace::of(*s.window);
         QDir(s.root).mkpath(u"one/two"_s);
-        writeFile(s.root + u"/one/file.txt"_s, 10);
+        writeFile(s.at(u"one/file.txt"_s), 10);
         s.context->refreshDrives();
         QTRY_VERIFY(!s.context->drives().isEmpty());
         MainWindow &w = *s.window;
         QHash<QString, std::function<bool()>> effect; // true once the command has had its effect
         QHash<QString, std::function<void()>> before;
         const auto path = [&] { return w.page().controller().path(); };
-        const QString one = s.root + u"/one"_s;
+        const QString one = s.at(u"one"_s);
         const auto clipboard = [] { return QGuiApplication::clipboard()->text(); };
 
         effect[u"back"_s] = effect[u"up"_s] = [&] { return path() == s.root; };
-        effect[u"forward"_s] = [&] { return path() == one + u"/two"_s; };
+        effect[u"forward"_s] = [&] { return path() == s.at(u"one/two"_s); };
         before[u"up"_s] = [&] { s.open(one); };
         before[u"back"_s] = [&] { s.open(s.root); s.open(one); };
         int reads = 0;
@@ -431,12 +432,12 @@ private Q_SLOTS:
         effect[u"home"_s] = [&] { return path() == s.context->places().first().path; };
         effect[u"editAddress"_s] = [&] { return w.addressBar().isEditing(); };
         effect[u"filter"_s] = [&] { return w.focusWidget() == &w.filterField(); };
-        effect[u"open"_s] = [&] { return path() == one + u"/two"_s; };
+        effect[u"open"_s] = [&] { return path() == s.at(u"one/two"_s); };
         effect[u"openTab"_s] = [&] { return w.tabStrip().count() == 2; };
-        effect[u"copyPath"_s] = [&] { return clipboard() == one + u"/two"_s; };
-        effect[u"pin"_s] = [&] { return w.sidebar().isPinned(one + u"/two"_s); };
-        before[u"unpin"_s] = [&] { w.sidebar().pin(one + u"/two"_s); };
-        effect[u"unpin"_s] = [&] { return !w.sidebar().isPinned(one + u"/two"_s); };
+        effect[u"copyPath"_s] = [&] { return clipboard() == s.at(u"one/two"_s); };
+        effect[u"pin"_s] = [&] { return w.sidebar().isPinned(s.at(u"one/two"_s)); };
+        before[u"unpin"_s] = [&] { w.sidebar().pin(s.at(u"one/two"_s)); };
+        effect[u"unpin"_s] = [&] { return !w.sidebar().isPinned(s.at(u"one/two"_s)); };
         effect[u"selectAll"_s] = [&] { return w.selectionCount() == 2; };
         effect[u"clearSelection"_s] = [&] { return w.selectionCount() == 0; };
         effect[u"newTab"_s] = [&] { return w.tabStrip().count() == 2 && w.tabStrip().current() == 1; };
@@ -490,14 +491,14 @@ private Q_SLOTS:
         effect[u"theme.dark"_s] = [] { return Theme::instance().mode() == Theme::Mode::Dark; };
         effect[u"terminal"_s] = {}; // would start a program
 
-        const QString two = one + u"/two"_s;
+        const QString two = s.at(u"one/two"_s);
         const auto exists = [&](const QString &name) { return QFileInfo::exists(one + name); };
         const auto operated = [&] { return QTest::qWaitFor([&] { return !all.ops().busy(); }, 3000); };
         effect[u"newFolder"_s] = [&] { return exists(u"/New folder"_s); };
         effect[u"cut"_s] = [&] { return all.ops().isCut(two); };
         before[u"copy"_s] = [&] { QGuiApplication::clipboard()->clear(); };
         effect[u"copy"_s] = [&] { return all.ops().canPaste() && !all.ops().isCut(two); };
-        before[u"paste"_s] = before[u"pasteInto"_s] = [&] { all.ops().copy({one + u"/file.txt"_s}); };
+        before[u"paste"_s] = before[u"pasteInto"_s] = [&] { all.ops().copy({s.at(u"one/file.txt"_s)}); };
         effect[u"paste"_s] = [&] { return exists(u"/file (2).txt"_s); };
         effect[u"pasteInto"_s] = [&] { return exists(u"/two/file.txt"_s); };
         effect[u"rename"_s] = [&] { auto *e = w.view().findChild<QLineEdit *>(); return e && e->isVisible(); };
@@ -535,20 +536,20 @@ private Q_SLOTS:
                     made.isDir() ? QDir(made.filePath()).removeRecursively() : QFile::remove(made.filePath());
             }
             QDir(one).mkdir(u"two"_s);
-            QFile::remove(one + u"/two/file.txt"_s);
+            QFile::remove(s.at(u"one/two/file.txt"_s));
             w.addressBar().edit();
             QTest::keyClick(w.addressBar().field(), Qt::Key_Escape);
             Theme::instance().setMode(Theme::Mode::Light);
             if (id == u"theme.light")
                 Theme::instance().setMode(Theme::Mode::Dark);
-            QVERIFY(s.open(s.root) && s.open(one + u"/two"_s) && s.open(one));
+            QVERIFY(s.open(s.root) && s.open(s.at(u"one/two"_s)) && s.open(one));
             QVERIFY(w.view().indexOfName(u"two"_s) >= 0);
             w.view().setCurrent(w.view().indexOfName(u"two"_s));
             w.view().setFocus();
             if (const auto prepare = before.value(id))
                 prepare();
             if (id == u"forward")
-                QVERIFY(s.open(s.root) && s.open(one + u"/two"_s) && w.commands().run(u"back") && s.settled(s.root));
+                QVERIFY(s.open(s.root) && s.open(s.at(u"one/two"_s)) && w.commands().run(u"back") && s.settled(s.root));
             QVERIFY2(effect.contains(id), qPrintable(u"no expectation for "_s + id));
             if (!effect[id])
                 continue;
@@ -586,7 +587,7 @@ private Q_SLOTS:
         }
         // Through the real key path, one alternative key included.
         QDir(s.root).mkpath(u"d"_s);
-        QVERIFY(s.open(s.root + u"/d"_s));
+        QVERIFY(s.open(s.at(u"d"_s)));
         s.window->page().focusTarget()->setFocus();
         QTest::keyClick(s.window->focusWidget(), Qt::Key_Backspace);
         QVERIFY(s.settled(s.root));
@@ -618,7 +619,7 @@ private Q_SLOTS:
         QVERIFY(s.window->commands().run(u"view.details"));
         QVERIFY(!s.window->isMapShown());
         // reveal() waits for an item that is only just being made.
-        s.window->reveal(s.root + u"/made"_s, true);
+        s.window->reveal(s.at(u"made"_s), true);
         QDir(s.root).mkdir(u"made"_s);
         QTRY_VERIFY(s.window->view().isRenaming());
     }
@@ -672,8 +673,8 @@ private Q_SLOTS:
     {
         Shell s;
         QDir(s.root).mkpath(u"big"_s);
-        writeFile(s.root + u"/big/data"_s, 5000);
-        writeFile(s.root + u"/small"_s, 10);
+        writeFile(s.at(u"big/data"_s), 5000);
+        writeFile(s.at(u"small"_s), 10);
         QVERIFY(s.open(s.root));
         QCOMPARE(s.window->view().snapshot().sizeOf(s.window->view().snapshot().view->rows[0]), qtx::kUnknownSize);
         // Only this folder, not the whole disk.
@@ -691,7 +692,7 @@ private Q_SLOTS:
             Shell s(slowLister(&entered, &release));
             QDir(s.root).mkpath(u"slow"_s);
             QVERIFY(s.open(s.root));
-            s.window->openPath(s.root + u"/slow"_s);
+            s.window->openPath(s.at(u"slow"_s));
             QTRY_COMPARE(entered.load(), 1);
             delete s.window;
             timer.start();

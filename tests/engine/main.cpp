@@ -37,6 +37,7 @@ void fail(const char *file, int line, const std::string &what)
 {
     ++failures;
     std::fprintf(stderr, "  %s:%d: %s\n", file, line, what.c_str());
+    std::fflush(stderr); // mingw keeps it back, and then a timeout swallows it
 }
 
 void skip(const std::string &why)

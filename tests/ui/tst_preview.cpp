@@ -233,7 +233,7 @@ private Q_SLOTS:
         const QString details = pane_->detailsText();
         for (const QString &part : {QStringLiteral("Holiday.jpg"), QStringLiteral("Type"), QStringLiteral("JPEG image"),
                                     QStringLiteral("Size"), QStringLiteral("Modified"), QStringLiteral("Today"),
-                                    QStringLiteral("Dimensions"), QStringLiteral("2400 × 1600"), QStringLiteral("Location"), dir_.path()})
+                                    QStringLiteral("Dimensions"), QStringLiteral("2400 × 1600"), QStringLiteral("Location"), QDir::toNativeSeparators(dir_.path())})
             QVERIFY2(details.contains(part), qPrintable(part + QLatin1Char('|') + details));
     }
 

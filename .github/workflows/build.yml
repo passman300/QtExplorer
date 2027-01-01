@@ -47,7 +47,7 @@ jobs:
         run: ctest --test-dir build -LE "bench|real" --output-on-failure --timeout 180
       - name: What the window tests said
         if: failure()
-        run: Get-Content build/tests/ui/*.log | Select-String -NotMatch '^PASS'
+        run: Get-Content build/tests/ui/*.log | Where-Object { $_ -notmatch '^(PASS|QWARN|QDEBUG)' }
       - name: Test the MFT scan and the helper on the real volume
         if: always()
         env:

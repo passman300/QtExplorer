@@ -26,7 +26,7 @@ struct Shell {
         if (options.cacheDir.isEmpty())
             options.cacheDir = dir.filePath(QStringLiteral("cache"));
         QDir(dir.path()).mkdir(QStringLiteral("root"));
-        root = QDir(dir.path()).canonicalPath() + QStringLiteral("/root");
+        root = QDir::toNativeSeparators(QDir(dir.path()).canonicalPath() + QStringLiteral("/root"));
         if (ownDrive) {
             options.drives = [root = root.toStdString()] {
                 platform::Drive drive;
@@ -38,6 +38,9 @@ struct Shell {
         window = new MainWindow(*context);
     }
     ~Shell() { delete window; }
+
+    // Below root, spelled as the program does.
+    QString at(const QString &relative) const { return QDir::toNativeSeparators(root + u'/' + relative); }
 
     bool open(const QString &path)
     {

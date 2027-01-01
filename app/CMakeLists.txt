@@ -24,6 +24,9 @@ endif()
 
 add_executable(QtExplorer WIN32 main.cpp)
 target_link_libraries(QtExplorer PRIVATE qtx_app)
+if(WIN32)
+    qtx_use_manifest(QtExplorer)
+endif()
 
 install(TARGETS QtExplorer RUNTIME DESTINATION bin)
 if(TARGET qtxmedia)
