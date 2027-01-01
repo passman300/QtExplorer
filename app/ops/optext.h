@@ -15,6 +15,6 @@ QString reason(const qtx::OpItem &item);
 QString running(qtx::OpKind, const qtx::OpProgress &, const QString &dest, bool undoing);
 QString finished(const qtx::OpResult &); // "Copied 1,310 items", or how far a cancelled one got
 QString failed(const qtx::OpResult &);   // "4 items couldn't be copied"
-QString undone(qtx::OpKind, bool redo);
+QString undone(const qtx::OpResult &, bool redo); // names what an undo could not bring back
 
 } // namespace optext

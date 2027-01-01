@@ -110,6 +110,7 @@ struct Plan {
     struct Dir {
         std::string from;
         size_t item;
+        uint64_t dev = 0, ino = 0;
     };
     std::vector<Dir> merged; // folders whose contents are in `actions`, parents first
 };

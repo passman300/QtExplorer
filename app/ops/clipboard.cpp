@@ -15,6 +15,8 @@ namespace {
 
 constexpr auto kGnome = "x-special/gnome-copied-files"_L1; // "copy" or "cut", then one URL per line
 constexpr auto kKde = "application/x-kde-cutselection"_L1; // "1" for cut, beside text/uri-list
+constexpr auto kMark = "application/x-qtx-mark"_L1;
+constexpr auto kUriList = "text/uri-list"_L1;
 #ifdef Q_OS_WIN
 constexpr auto kDropEffect = "application/x-qt-windows-mime;value=\"Preferred DropEffect\""_L1;
 constexpr quint32 kEffectCopy = 1, kEffectMove = 2, kEffectLink = 4;
@@ -30,6 +32,26 @@ QUrl urlOf(const QString &path)
 #endif
 }
 
+#ifndef Q_OS_WIN
+// Keeps the list as text. QMimeData would turn it into a QUrl for every file, and freeing
+// 100,000 of those takes 20 ms on the UI thread.
+class FileMime : public QMimeData {
+public:
+    explicit FileMime(QByteArray list) : list_(std::move(list)) {}
+    bool hasFormat(const QString &type) const override { return type == kUriList || QMimeData::hasFormat(type); }
+    QStringList formats() const override { return QStringList(kUriList) + QMimeData::formats(); }
+
+protected:
+    QVariant retrieveData(const QString &type, QMetaType preferred) const override
+    {
+        return type == kUriList ? QVariant(list_) : QMimeData::retrieveData(type, preferred);
+    }
+
+private:
+    const QByteArray list_;
+};
+#endif
+
 QString pathOf(const QUrl &url)
 {
     if (!url.isLocalFile())
@@ -44,14 +66,26 @@ QString pathOf(const QUrl &url)
 
 } // namespace
 
-QMimeData *make(const QStringList &paths, Intent intent)
+QMimeData *make(const QStringList &paths, Intent intent, const QByteArray &mark)
 {
-    QList<QUrl> urls;
+#ifdef Q_OS_WIN
+    auto *mime = new QMimeData;
+    QList<QUrl> urls; // which Qt looks at again for every format that it offers
     urls.reserve(paths.size());
     for (const QString &p : paths)
         urls.push_back(urlOf(p));
-    auto *mime = new QMimeData;
     mime->setUrls(urls);
+#else
+    QByteArray list, gnome = intent == Intent::Cut ? "cut" : "copy";
+    for (const QString &p : paths) {
+        const QByteArray url = urlOf(p).toEncoded();
+        list += url + "\r\n";
+        gnome += '\n' + url;
+    }
+    auto *mime = new FileMime(list);
+#endif
+    if (!mark.isEmpty())
+        mime->setData(kMark, mark);
     if (intent == Intent::Drag)
         return mime; // the drag itself carries the action
     const bool cut = intent == Intent::Cut;
@@ -59,13 +93,23 @@ QMimeData *make(const QStringList &paths, Intent intent)
     const quint32 effect = cut ? kEffectMove : kEffectCopy | kEffectLink; // little endian, as Windows is
     mime->setData(kDropEffect, QByteArray(reinterpret_cast<const char *>(&effect), sizeof(effect)));
 #else
-    QByteArray gnome = cut ? "cut" : "copy";
-    for (const QUrl &u : urls)
-        gnome += '\n' + u.toEncoded();
     mime->setData(kGnome, gnome);
     mime->setData(kKde, cut ? "1" : "0");
 #endif
     return mime;
+}
+
+bool hasFiles(const QMimeData *mime) { return mime && (mime->hasFormat(kGnome) || mime->hasUrls()); }
+
+QByteArray markOf(const QMimeData *mime) { return mime ? mime->data(kMark) : QByteArray(); }
+
+Bulk bulkOf(const QMimeData *mime)
+{
+#ifdef Q_OS_WIN
+    return {{}, {}, mime->urls()};
+#else
+    return {mime->data(kUriList), mime->data(kGnome), {}};
+#endif
 }
 
 Files read(const QMimeData *mime)
@@ -73,6 +117,7 @@ Files read(const QMimeData *mime)
     Files out;
     if (!mime)
         return out;
+    out.mark = markOf(mime);
     const QByteArray gnome = mime->data(kGnome);
     if (!gnome.isEmpty()) {
         const QList<QByteArray> lines = gnome.split('\n');

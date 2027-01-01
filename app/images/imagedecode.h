@@ -19,7 +19,8 @@ struct DecodedImage {
 // data is damaged, too large or of an unknown format. Blocking: never on the UI thread.
 DecodedImage decodeImage(QIODevice &, QSize box, const qtx::CancelToken &);
 
-// True if the declared size is known and within what this program is willing to decode.
+// True for a bitmap whose declared size is known and within what this program is willing to
+// decode. Never for an SVG, which only decodeImage() may open.
 bool acceptableImage(QImageReader &);
 // Ready for painting without a conversion on the UI thread.
 QImage paintable(QImage);

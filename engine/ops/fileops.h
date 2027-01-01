@@ -3,6 +3,7 @@
 #include "core/jobs.h"
 #include "core/types.h"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -97,7 +98,9 @@ struct OpResult {
     uint64_t done = 0;            // files and folders processed
     bool aborted = false;         // cancelled, or given up because the disk is full
     bool originalsKept = false;   // Move: aborted after copying, before removing the sources
-    uint64_t replaced = 0;        // existing files overwritten: undo leaves these alone
+    // Existing files overwritten. Nothing brings their old contents back: undo leaves them
+    // as they are, and its result has the same number here.
+    uint64_t replaced = 0;
     Status status;                // the first failure
     uint64_t undoId = 0;          // 0 = cannot be undone
 };
@@ -113,10 +116,16 @@ public:
     using OnResult = std::function<void(OpResult)>;     // exactly once, also after a cancel
 
     explicit FileOps(Poster);
-    // Cancels what is running and waits up to 2 s. No callback runs afterwards.
-    ~FileOps();
+    ~FileOps(); // shutdown(2 s). No callback runs afterwards.
     FileOps(const FileOps &) = delete;
     FileOps &operator=(const FileOps &) = delete;
+
+    // Cancels what is running and waits for it. False means that a worker is stuck in the
+    // system, so that the process must end with _Exit instead of unwinding, as after
+    // Jobs::shutdown(). Only the first call waits.
+    bool shutdown(std::chrono::milliseconds timeout);
+    // The same question about every FileOps so far, also those that are gone. Any thread.
+    static bool allWorkersEnded();
 
     // Copy and Move: every collision, so that the user is asked once, before anything happens.
     CancelToken check(OpRequest, std::function<void(CheckResult)>);

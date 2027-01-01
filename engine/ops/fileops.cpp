@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <deque>
 #include <thread>
+#include <utility>
 
 namespace qtx {
 
@@ -15,6 +16,7 @@ struct FileOps::Impl : std::enable_shared_from_this<FileOps::Impl> {
         uint64_t id;
         OpKind kind;
         std::vector<Step> steps;
+        uint64_t replaced = 0;
     };
 
     explicit Impl(Poster p) : post(std::move(p)) {}
@@ -29,8 +31,16 @@ struct FileOps::Impl : std::enable_shared_from_this<FileOps::Impl> {
     void push(std::deque<Record> &stack, Record r)
     {
         stack.push_back(std::move(r));
-        if (stack.size() > kUndoSteps)
+        if (stack.size() > kUndoSteps) {
+            forget(std::move(stack.front()));
             stack.pop_front();
+        }
+    }
+    // Freeing the steps of 100,000 files would take longer than a frame.
+    static void forget(Record r)
+    {
+        if (r.steps.size() > 1000)
+            std::thread([gone = std::move(r)] {}).detach();
     }
 
     const Poster post;
@@ -39,11 +49,16 @@ struct FileOps::Impl : std::enable_shared_from_this<FileOps::Impl> {
     uint64_t nextId = 1;
     bool reverting = false;
     std::vector<CancelToken> tokens;
+    bool closed = false;
 
     std::mutex mutex;
     std::condition_variable idle;
     int running = 0;
 };
+
+namespace {
+std::atomic<int> g_workers{0};
+}
 
 template <typename T>
 CancelToken FileOps::Impl::launch(OnProgress onProgress, std::function<void(Work &, T &)> body,
@@ -52,6 +67,8 @@ CancelToken FileOps::Impl::launch(OnProgress onProgress, std::function<void(Work
     CancelToken token;
     std::erase_if(tokens, [](const CancelToken &t) { return t.cancelled(); });
     tokens.push_back(token);
+    if (closed)
+        token.cancel();
     const std::weak_ptr<Impl> weak = weak_from_this();
     std::function<void(OpProgress)> emit;
     if (onProgress) {
@@ -67,6 +84,7 @@ CancelToken FileOps::Impl::launch(OnProgress onProgress, std::function<void(Work
         const std::lock_guard lock(mutex);
         ++running;
     }
+    ++g_workers;
     // The thread keeps the state alive, so a stuck one is harmless after ~FileOps.
     std::thread([self = shared_from_this(), weak, work, body = std::move(body), done = std::move(done)]() mutable {
         auto out = std::make_shared<T>();
@@ -79,6 +97,7 @@ CancelToken FileOps::Impl::launch(OnProgress onProgress, std::function<void(Work
             if (const auto impl = weak.lock())
                 done(*impl, *work, *out);
         });
+        --g_workers;
         const std::lock_guard lock(self->mutex);
         --self->running;
         self->idle.notify_all();
@@ -88,12 +107,18 @@ CancelToken FileOps::Impl::launch(OnProgress onProgress, std::function<void(Work
 
 FileOps::FileOps(Poster poster) : d_(std::make_shared<Impl>(std::move(poster))) {}
 
-FileOps::~FileOps()
+FileOps::~FileOps() { shutdown(std::chrono::seconds(2)); }
+
+bool FileOps::allWorkersEnded() { return g_workers == 0; }
+
+bool FileOps::shutdown(std::chrono::milliseconds timeout)
 {
+    if (std::exchange(d_->closed, true))
+        timeout = {};
     for (const CancelToken &t : d_->tokens)
         t.cancel();
     std::unique_lock lock(d_->mutex);
-    d_->idle.wait_for(lock, std::chrono::seconds(2), [this] { return d_->running == 0; });
+    return d_->idle.wait_for(lock, timeout, [this] { return d_->running == 0; });
 }
 
 CancelToken FileOps::check(OpRequest request, std::function<void(CheckResult)> done)
@@ -106,6 +131,7 @@ CancelToken FileOps::check(OpRequest request, std::function<void(CheckResult)> d
             if (request.kind == OpKind::Copy || request.kind == OpKind::Move)
                 planTransfer(request, w, &out.collisions);
             out.cancelled = w.token.cancelled();
+            w.result = {}; // of no use, and not for the UI thread to free
         },
         [done = std::move(done)](Impl &, Work &, CheckResult &out) { done(std::move(out)); });
 }
@@ -147,7 +173,9 @@ CancelToken FileOps::start(OpRequest request, OnProgress onProgress, OnResult do
         [kind, done = std::move(done)](Impl &d, Work &w, int &) {
             if (!w.steps.empty()) {
                 w.result.undoId = d.nextId++;
-                d.push(d.undo, {w.result.undoId, kind, std::move(w.steps)});
+                d.push(d.undo, {w.result.undoId, kind, std::move(w.steps), w.result.replaced});
+                for (Impl::Record &r : d.redo)
+                    Impl::forget(std::move(r));
                 d.redo.clear();
             }
             done(std::move(w.result));
@@ -168,25 +196,27 @@ CancelToken FileOps::Impl::history(std::deque<Record> Impl::*from, std::deque<Re
     Record record = std::move((this->*from).back());
     (this->*from).pop_back();
     const OpKind kind = record.kind;
-    const uint64_t id = record.id;
+    const uint64_t id = record.id, replaced = record.replaced;
     return launch<std::vector<Step>>(
         std::move(onProgress),
-        [record = std::move(record), owner](Work &w, std::vector<Step> &left) {
+        [record = std::move(record), owner](Work &w, std::vector<Step> &left) mutable {
             w.result.kind = record.kind;
-            left = record.steps;
+            left = std::move(record.steps);
             revert(w, left, owner);
+            left.shrink_to_fit(); // or the UI thread would have to give many megabytes back
             for (Step &s : w.steps)
                 s.op = record.kind;
             w.result.done = w.itemsDone;
             w.result.aborted = w.cutShort;
         },
-        [from, to, kind, id, done = std::move(done)](Impl &d, Work &w, std::vector<Step> &left) {
+        [from, to, kind, id, replaced, done = std::move(done)](Impl &d, Work &w, std::vector<Step> &left) {
             d.reverting = false;
+            w.result.replaced = replaced;
             if (!left.empty())
-                d.push(d.*from, {id, kind, std::move(left)});
+                d.push(d.*from, {id, kind, std::move(left), replaced});
             if (!w.steps.empty()) {
                 w.result.undoId = id;
-                d.push(d.*to, {id, kind, std::move(w.steps)});
+                d.push(d.*to, {id, kind, std::move(w.steps), replaced});
             }
             done(std::move(w.result));
         });

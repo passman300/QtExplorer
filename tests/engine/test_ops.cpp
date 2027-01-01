@@ -4,6 +4,7 @@
 #include "core/utf.h"
 #include "ops/fileops.h"
 #include "ops/ops_p.h"
+#include "ops/shellop_win.h" // its portable part
 
 #include <algorithm>
 #include <condition_variable>
@@ -11,10 +12,13 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <thread>
 
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include "ops/linux_p.h"
+
 #include <fcntl.h>
 #include <fstream>
 #include <sched.h>
@@ -316,9 +320,13 @@ TEST(ops, collisions_and_policies)
     CHECK_EQ(r.problems[0].why, Why::TypeMismatch);
     CHECK_EQ(r.replaced, 1u);
     CHECK_EQ(readFile(dst + "/d/same (2)"), "new d/same");
-    CHECK(t.undo().status); // leaves the replaced file, for which there is no way back
+    const OpResult undone = t.undo();
+    CHECK(undone.status);
+    CHECK_EQ(undone.replaced, 1u); // there is no way back for this one, and undo says so
     CHECK_EQ(readFile(dst + "/f"), "new f");
     CHECK(!exists(dst + "/h (2)"));
+    CHECK(t.redo().status);
+    CHECK_EQ(t.undo().replaced, 1u); // also the second time
 }
 
 TEST(ops, move_merges_folders_and_undo_splits_them)
@@ -436,6 +444,78 @@ TEST(ops, delete_forever)
     CHECK(!exists(t.dir / "d"));
     CHECK(exists(t.dir / "stay"));
     CHECK(!t.ops.canUndo());
+}
+
+TEST(ops, only_what_the_bin_refuses_is_marked_no_trash)
+{
+    // A shell that stops at the first item whose name begins with "big", as the real one does.
+    for (const int stride : {3, 1, 1000}) {
+        std::vector<ops::ShellItem> items;
+        for (int i = 0; i < 2000; ++i)
+            items.push_back({.from = (i % stride == stride - 1 ? "big" : "ok") + std::to_string(i), .to = {}, .status = {}, .created = {}});
+        items[5].why = Why::NotFound; // failed on its own, before anything ran
+        ops::Work w(CancelToken{}, nullptr);
+        size_t handed = 0;
+        std::vector<std::string> binned;
+        ops::recycleInBatches(w, items, [&](std::vector<ops::ShellItem> &batch) {
+            handed += batch.size();
+            for (size_t i = 0; i < batch.size(); ++i) {
+                if (batch[i].why != Why::Cancelled)
+                    continue;
+                if (batch[i].from.starts_with("big"))
+                    return i;
+                batch[i].done = true;
+                batch[i].why = Why::None;
+                binned.push_back(batch[i].from);
+            }
+            return ops::kNoneRefused;
+        });
+        for (size_t i = 0; i < items.size(); ++i) {
+            const bool big = items[i].from.starts_with("big");
+            CHECK_EQ(items[i].why, i == 5 ? Why::NotFound : big ? Why::NoTrash : Why::None);
+            CHECK_EQ(items[i].done, !big && i != 5);
+        }
+        CHECK(std::adjacent_find(binned.begin(), binned.end()) == binned.end());
+        CHECK(handed < 4 * items.size()); // not once more for every refusal
+    }
+    // A cancel leaves the rest alone.
+    CancelToken token;
+    ops::Work w(token, nullptr);
+    std::vector<ops::ShellItem> items(4);
+    ops::recycleInBatches(w, items, [&](std::vector<ops::ShellItem> &) { token.cancel(); return size_t(0); });
+    CHECK_EQ(items[0].why, Why::NoTrash);
+    CHECK_EQ(items[1].why, Why::Cancelled);
+    CHECK_EQ(items[3].why, Why::Cancelled);
+}
+
+TEST(ops, shutdown_tells_whether_a_worker_is_stuck)
+{
+    test::TempDir dir;
+    writeFile(dir / "f", "1");
+    std::mutex gate;
+    std::unique_lock closed(gate);
+    std::atomic<bool> reached{false};
+    {
+        // Stands in for a system call that does not return.
+        FileOps ops([&](Task) { reached = true; const std::lock_guard wait(gate); });
+        CHECK(ops.shutdown(std::chrono::seconds(2))); // nothing runs
+    }
+    CHECK(FileOps::allWorkersEnded());
+    {
+        FileOps ops([&](Task) { reached = true; const std::lock_guard wait(gate); });
+        ops.start(request(OpKind::Recycle, {}), nullptr, [](OpResult) {});
+        while (!reached)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(!ops.shutdown(std::chrono::milliseconds(30)));
+        const auto start = std::chrono::steady_clock::now();
+        CHECK(!ops.shutdown(std::chrono::seconds(5))); // has waited already
+        CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
+    }
+    CHECK(!FileOps::allWorkersEnded()); // although its FileOps is gone
+    closed.unlock();
+    for (int i = 0; i < 2000 && !FileOps::allWorkersEnded(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(FileOps::allWorkersEnded());
 }
 
 TEST(ops, undo_stack_holds_fifty_steps)
@@ -878,6 +958,148 @@ TEST(ops, what_appears_in_a_source_during_a_move_is_kept)
     CHECK_EQ(why(r), Why::Changed);
 }
 
+namespace {
+
+// Acts while an operation runs, at an exact moment: when it reports the file number `when`
+// of "first" and "second". Reports arrive on the working thread, and one that takes this
+// long is followed by every later one.
+struct Swap {
+    using Act = std::function<void(const std::string &reported)>;
+    Swap(int when, Act act) : when_(when), act_(std::move(act)) {}
+    std::function<void(OpProgress)> hook()
+    {
+        return [this](OpProgress p) {
+            if ((p.current == "first" || p.current == "second") && ++seen_ == when_) {
+                done = true;
+                act_(p.current);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(55));
+        };
+    }
+    bool done = false;
+
+private:
+    int when_, seen_ = 0;
+    Act act_;
+};
+
+// src/a/first and src/b/second, and an outside folder that no operation may touch.
+struct SwapRig {
+    test::TempDir dir;
+    std::string src = dir.dir("src"), outside = dir.dir("outside"), dst = dir.dir("dst");
+    SwapRig()
+    {
+        dir.dir("src/a/sub");
+        dir.dir("src/b/sub");
+        writeFile(src + "/a/first", "1");
+        writeFile(src + "/b/second", "2");
+        writeFile(outside + "/first", "canary");
+        writeFile(outside + "/second", "canary");
+    }
+    bool canariesLive() const
+    {
+        return readFile(outside + "/first") == "canary" && readFile(outside + "/second") == "canary";
+    }
+    // The folder that the operation has not come to yet; the system decides on the order.
+    static std::string otherThan(const std::string &reported) { return reported == "first" ? "/b" : "/a"; }
+    void link(const std::string &at, const std::string &to) const
+    {
+        std::filesystem::rename(at, dir / "aside");
+        std::filesystem::create_directory_symlink(to, at);
+    }
+    OpResult copy(Swap &swap, bool move) const
+    {
+        ops::Work w(CancelToken{}, swap.hook());
+        w.result.items.push_back({src, dst + "/src", {}, Why::None});
+        std::vector<ops::Action> actions{{src, dst + "/src", ops::lookup(src), false, 0}};
+        ops::copyTrees(w, actions, move);
+        return std::move(w.result);
+    }
+};
+
+} // namespace
+
+TEST(ops, delete_never_follows_a_folder_that_became_a_link)
+{
+    const SwapRig t;
+    std::string other;
+    Swap swap(1, [&](const std::string &now) { t.link(t.src + (other = t.otherThan(now)), t.outside); });
+    ops::Work w(CancelToken{}, swap.hook());
+    w.result.items.push_back({t.src, {}, {}, Why::None});
+    ops::removeTrees(w, {t.src});
+    CHECK(swap.done);
+    CHECK(t.canariesLive());
+    CHECK(exists(t.dir / "aside/first") || exists(t.dir / "aside/second"));
+    CHECK_EQ(w.result.items[0].why, Why::Changed);
+    CHECK(exists(t.src + other));
+}
+
+TEST(ops, delete_never_follows_a_swapped_parent)
+{
+    const SwapRig t;
+    t.dir.dir("outside/a");
+    writeFile(t.outside + "/a/first", "canary");
+    Swap swap(1, [&](const std::string &) { t.link(t.src, t.outside); });
+    ops::Work w(CancelToken{}, swap.hook());
+    const std::vector<std::string> paths{t.src + "/b", t.src + "/a"};
+    w.result.items = {{paths[0], {}, {}, Why::None}, {paths[1], {}, {}, Why::None}};
+    ops::removeTrees(w, paths);
+    CHECK(swap.done);
+    CHECK_EQ(readFile(t.outside + "/a/first"), "canary");
+    CHECK(t.canariesLive());
+}
+
+TEST(ops, copy_never_reads_through_a_folder_that_became_a_link)
+{
+    const SwapRig t;
+    Swap swap(1, [&](const std::string &now) { t.link(t.src + t.otherThan(now), t.outside); });
+    const OpResult r = t.copy(swap, false);
+    CHECK(swap.done);
+    CHECK(exists(t.dst + "/src/a/first") != exists(t.dst + "/src/b/second"));
+    CHECK_EQ(r.items[0].why, Why::Changed);
+}
+
+TEST(ops, copy_never_writes_through_a_folder_that_became_a_link)
+{
+    const SwapRig t;
+    std::filesystem::permissions(t.outside, std::filesystem::perms(0751));
+    std::filesystem::remove(t.outside + "/first");
+    std::filesystem::remove(t.outside + "/second");
+    Swap swap(1, [&](const std::string &now) { t.link(t.dst + "/src" + t.otherThan(now), t.outside); });
+    const OpResult r = t.copy(swap, false);
+    CHECK(swap.done);
+    CHECK(tree(t.outside).empty());
+    CHECK_EQ(unsigned(std::filesystem::status(t.outside).permissions()), 0751u);
+    CHECK_EQ(r.items[0].why, Why::Changed);
+}
+
+TEST(ops, move_never_removes_through_a_folder_that_became_a_link)
+{
+    const SwapRig t;
+    // The originals themselves are moved away, so that only the way to them has changed.
+    Swap swap(2, [&](const std::string &now) { t.link(t.src + t.otherThan(now), t.dir / "aside"); });
+    const OpResult r = t.copy(swap, true);
+    CHECK(swap.done);
+    CHECK(exists(t.dir / "aside/first") || exists(t.dir / "aside/second"));
+    CHECK(exists(t.dir / "aside/sub"));
+    CHECK(exists(t.dst + "/src/a/first") && exists(t.dst + "/src/b/second"));
+    CHECK_EQ(r.items[0].why, Why::Changed);
+}
+
+TEST(ops, move_removes_only_the_folder_that_it_merged)
+{
+    const SwapRig t;
+    std::filesystem::remove(t.src + "/a/first");
+    t.dir.dir("dst/src/a/sub");
+    t.dir.dir("outside/a/sub");
+    ops::Work w(CancelToken{}, nullptr);
+    OpRequest r = request(OpKind::Move, {t.src}, t.dst);
+    ops::Plan plan = ops::planTransfer(r, w, nullptr);
+    t.link(t.src, t.outside);
+    ops::transfer(w, std::move(plan), true, nullptr);
+    CHECK(exists(t.outside + "/a/sub"));
+}
+
 #endif // !_WIN32
 
 #ifdef _WIN32
@@ -951,6 +1173,30 @@ TEST(ops, real_recycle)
         if (item.from.ends_with("folder"))
             purge(item.to);
     }
+}
+
+// The one that is refused says so, and the others are in the bin. Which paths the bin takes
+// is up to the system; whatever it does, nothing may be gone.
+TEST(ops, real_recycle_with_one_that_the_bin_refuses)
+{
+    if (!onRealWindows())
+        return;
+    Rig t;
+    std::string deep = "deep";
+    for (int i = 0; i < 6; ++i)
+        deep += "/" + std::string(50, char('a' + i));
+    const std::string distant = joinPath(t.dir.dir(deep), "far.txt");
+    writeFile(distant, "far");
+    writeFile(t.dir / "one", "1");
+    writeFile(t.dir / "two", "2");
+    const OpResult r = t.run(request(OpKind::Recycle, {t.dir / "one", distant, t.dir / "two"}));
+    REQUIRE(r.items.size() == 3);
+    std::printf("  a path of %zu characters: why %d\n", distant.size(), int(r.items[1].why));
+    CHECK_EQ(r.items[0].why, Why::None);
+    CHECK_EQ(r.items[2].why, Why::None);
+    CHECK_EQ(readFile(r.items[0].to), "1");
+    CHECK_EQ(readFile(r.items[2].to), "2");
+    CHECK_EQ(readFile(r.items[1].why == Why::None ? r.items[1].to : distant), "far");
 }
 
 TEST(ops, real_progress_and_folder_case)

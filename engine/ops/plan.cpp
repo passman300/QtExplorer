@@ -333,8 +333,10 @@ private:
 
     void mergeInto(const std::string &from, const std::string &to)
     {
-        if (!collisions_)
-            plan_.merged.push_back({from, item_});
+        if (!collisions_) {
+            const Info info = lookup(from);
+            plan_.merged.push_back({from, item_, info.dev, info.ino});
+        }
         std::vector<std::string> names;
         if (const Status s = listNames(from, names); !s)
             refuse(from, to, whyOf(s), s);
