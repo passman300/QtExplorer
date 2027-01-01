@@ -7,6 +7,9 @@ endif()
 
 option(QTX_BUILD_TESTS "Build the test suites" ON)
 option(QTX_BUILD_BENCH "Build qtx_bench" ON)
+option(QTX_BUILD_APP "Build the Qt application" ON)
+option(QTX_CCACHE "Use ccache when it is installed" ON)
+option(QTX_MOLD "Link with mold when it is installed" ON)
 set(QTX_SANITIZE "" CACHE STRING "Sanitizers for every target, e.g. address,undefined or thread")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -23,13 +26,36 @@ if(QTX_SANITIZE)
     add_link_options(-fsanitize=${QTX_SANITIZE})
 endif()
 
+# Build speed. Objects are shared between git worktrees: paths below this source tree are
+# hashed as relative ones, so a fresh worktree starts with a warm cache.
+find_program(QTX_CCACHE_PROGRAM ccache)
+if(QTX_CCACHE AND QTX_CCACHE_PROGRAM AND NOT MSVC)
+    set(CMAKE_CXX_COMPILER_LAUNCHER ${CMAKE_COMMAND} -E env
+        CCACHE_BASEDIR=${CMAKE_SOURCE_DIR} CCACHE_NOHASHDIR=1 ${QTX_CCACHE_PROGRAM})
+endif()
+find_program(QTX_MOLD_PROGRAM mold)
+if(QTX_MOLD AND QTX_MOLD_PROGRAM AND UNIX AND NOT APPLE)
+    add_link_options(-fuse-ld=mold)
+endif()
+
 find_package(Threads REQUIRED)
 
 add_subdirectory(engine)
+if(WIN32 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/helper/CMakeLists.txt)
+    add_subdirectory(helper)
+endif()
+if(QTX_BUILD_APP)
+    find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets Svg)
+    add_subdirectory(app)
+endif()
 
 if(QTX_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests/engine)
+    if(QTX_BUILD_APP)
+        find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
+        add_subdirectory(tests/ui)
+    endif()
 endif()
 if(QTX_BUILD_BENCH)
     add_subdirectory(bench)
