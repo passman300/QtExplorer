@@ -130,6 +130,46 @@ private Q_SLOTS:
         QCOMPARE(s.window->view().nameAt(0), u"fresh"_s);
     }
 
+    // 200,000 files that arrive in parts: shown, scrolled, selected, sorted and read again.
+    void hugeFolderKeepsTheWindowAlive()
+    {
+        auto full = std::make_shared<qtx::DirListing>();
+        for (uint32_t i = 0; i < 200000; ++i) {
+            const std::string name = "IMG_" + std::to_string(i * 7919u % 1000003u) + ".jpg";
+            full->entries.push_back({i, i, i + 1, 1700000000000 + i, 0, uint32_t(full->names.size()), uint16_t(name.size()), 0});
+            full->names += name;
+        }
+        Shell s([full](std::string path, const qtx::CancelToken &, const std::function<void(qtx::ListEvent)> &sink) {
+            for (const size_t n : {2000, 60000, 200000}) {
+                auto part = std::make_shared<qtx::DirListing>(*full);
+                part->path = path;
+                part->entries.resize(n);
+                part->complete = n == full->entries.size();
+                sink({part, {}, part->complete});
+            }
+        });
+        s.window->show();
+        s.window->openPath(s.root);
+        QTest::qWait(30); // fonts and the first frame
+        StallMeter meter;
+        QVERIFY(s.settled(s.root));
+        QCOMPARE(s.window->view().count(), 200000);
+        s.window->commands().run(u"selectAll");
+        QTest::qWait(20);
+        QVERIFY(s.window->status().summary().startsWith(formatCount(200000) + u" of "_s));
+        s.window->commands().run(u"sort.size");
+        QTRY_COMPARE(s.window->view().nameAt(199999), toQString(full->name(0)));
+        QCOMPARE(s.window->selectionCount(), 200000);
+        QSignalSpy finished(&s.window->page().controller(), &TabController::finished);
+        s.window->commands().run(u"refresh");
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(s.window->selectionCount(), 200000);
+#ifndef __SANITIZE_ADDRESS__
+        QVERIFY2(meter.worst() < 50, qPrintable(QString::number(meter.worst())));
+#endif
+        qInfo("longest stall %.1f ms", meter.worst());
+    }
+
     void openingCanBeCancelled()
     {
         std::atomic<int> entered = 0;

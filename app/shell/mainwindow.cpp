@@ -104,9 +104,10 @@ MainWindow::MainWindow(AppContext &ctx, QWidget *parent) : QMainWindow(parent), 
 
 MainWindow::~MainWindow()
 {
-    // Pages still emit while their views are torn down.
-    for (FolderPage *p : std::as_const(order_))
-        p->disconnect(this);
+    // The widgets go after this destructor, and losing the focus makes them emit.
+    for (QObject *child : findChildren<QObject *>())
+        child->disconnect(this);
+    qApp->disconnect(this);
 }
 
 void MainWindow::buildUi()
