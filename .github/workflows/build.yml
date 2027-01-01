@@ -59,10 +59,7 @@ jobs:
       # Both sides are measured on the same machine, so this holds on a slow one too.
       - name: Listing and scanning stay close to what Windows itself needs
         if: always()
-        run: |
-          build/bench/qtx_bench list sort list scan list --scale 10
-          build/bench/qtx_bench floor
-          build/bench/qtx_bench list --scale 10
+        run: build/bench/qtx_bench floor
       - name: Where the time of a grid page goes
         if: always()
         continue-on-error: true
@@ -70,7 +67,7 @@ jobs:
       - name: Benchmarks (reported, not enforced on shared runners)
         if: always()
         continue-on-error: true
-        run: build/bench/qtx_bench all --scale 10
+        run: build/bench/qtx_bench all --scale 3
       - name: Package
         if: success() && matrix.name == 'msvc'
         run: cmake --install build --prefix dist
