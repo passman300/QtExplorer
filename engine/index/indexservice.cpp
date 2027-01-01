@@ -454,7 +454,8 @@ CancelToken IndexService::treemap(std::string folder, uint32_t maxNodes,
                     open.pop();
                     const auto position = static_cast<uint32_t>(nodes->size());
                     nodes->push_back({std::string(reader.name(at.id)), at.bytes,
-                                      static_cast<uint16_t>(reader.attrs(at.id) & ~kLinkAlias), at.parent});
+                                      static_cast<uint16_t>(reader.attrs(at.id) & ~kLinkAlias), at.parent,
+                                      reader.mtimeMs(at.id)});
                     for (EntryId c = reader.firstChild(at.id); c != kNoEntry; c = reader.nextSibling(c)) {
                         if (reader.size(c) && !(reader.attrs(c) & kLinkAlias))
                             open.push({reader.size(c), c, position});

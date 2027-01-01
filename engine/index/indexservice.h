@@ -53,6 +53,7 @@ public:
         uint64_t bytes;
         uint16_t attrs;
         uint32_t parent; // position in the result; [0] is the folder itself
+        int64_t mtimeMs; // whole seconds, 0 = unknown
     };
     // The largest maxNodes entries below folder. A parent always precedes its children,
     // and what its children do not add up to was left out. Empty if it is not indexed.
