@@ -103,6 +103,7 @@ private:
     void buildUi();
     void registerCommands();
     void registerViewCommands();
+    void showCommands();
     void bindShortcuts();
     void fillCommandRow();
     void syncCommandRow();

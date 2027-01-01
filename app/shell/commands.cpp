@@ -2,6 +2,11 @@
 
 #include <QMetaObject>
 
+QString keyText(const QKeySequence &key)
+{
+    return key.toString(QKeySequence::NativeText).replace(QLatin1StringView("Return"), QLatin1StringView("Enter"));
+}
+
 void CommandRegistry::add(Command command)
 {
     const auto it = byId_.constFind(command.id);

@@ -67,6 +67,11 @@ public:
     }
     const QStringList &items() const { return items_; }
     QString current() const { return current_ >= 0 ? items_.at(current_) : QString(); }
+    void clearCurrent()
+    {
+        current_ = -1;
+        update();
+    }
     void step(int by)
     {
         const int n = int(items_.size());
@@ -258,12 +263,13 @@ void AddressBar::stopEditing()
         return;
     suggestToken_.cancel();
     submitToken_.cancel();
+    const bool focused = field_->hasFocus(); // hiding it passes the focus on
     field_->hide();
     if (list_)
         list_->hide();
     showError({});
     place();
-    Q_EMIT editingFinished();
+    Q_EMIT editingFinished(focused);
 }
 
 QString AddressBar::expand(QString text, const QString &base)
@@ -331,6 +337,8 @@ void AddressBar::submit()
 
 void AddressBar::suggest(const QString &typed)
 {
+    if (list_)
+        list_->clearCurrent(); // Enter now means the typed text
     const QString full = expand(typed, path_);
     const bool inside = typed.endsWith(u'/') || typed.endsWith(u'\\');
     const QString dir = inside ? full : parentOf(full);

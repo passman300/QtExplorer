@@ -39,9 +39,9 @@ void MainWindow::showShortcuts()
     for (const Command &c : commands_->all()) {
         QStringList keys;
         if (!c.key.isEmpty())
-            keys.append(c.key.toString(QKeySequence::NativeText));
+            keys.append(keyText(c.key));
         for (const QKeySequence &k : c.more)
-            keys.append(k.toString(QKeySequence::NativeText));
+            keys.append(keyText(k));
         if (!keys.isEmpty())
             row(c.text, keys.join(u", "_s));
     }

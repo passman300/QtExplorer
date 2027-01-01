@@ -3,6 +3,7 @@
 #include "theme/theme.h"
 #include "view/format.h"
 
+#include <QApplication>
 #include <QContextMenuEvent>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -15,6 +16,7 @@ using namespace Qt::StringLiterals;
 
 StatePanel::StatePanel(QWidget *parent) : QWidget(parent)
 {
+    setFocusPolicy(Qt::StrongFocus);
     (new QVBoxLayout(this))->setContentsMargins(24, 24, 24, 24);
     connect(&Theme::instance(), &Theme::changed, this, &StatePanel::rebuild);
 }
@@ -30,7 +32,9 @@ void StatePanel::setContent(const Content &content)
 
 void StatePanel::rebuild()
 {
-    const bool focused = box_ && box_->isAncestorOf(focusWidget());
+    const bool focused = box_ && box_->isAncestorOf(QApplication::focusWidget());
+    if (focused)
+        setFocus(Qt::OtherFocusReason);
     if (box_) { // the click that led here may still be running in one of its buttons
         box_->hide();
         box_->deleteLater();
@@ -58,13 +62,9 @@ void StatePanel::rebuild()
         row->setSpacing(8);
         row->setContentsMargins(0, 8, 0, 0);
         row->addStretch();
-        bool first = true;
         for (const Action &action : std::as_const(content_.actions)) {
             auto *button = new QPushButton(action.text, box_);
             button->setAutoDefault(true);
-            if (first && focused)
-                button->setFocus();
-            first = false;
             connect(button, &QPushButton::clicked, this, action.run);
             row->addWidget(button);
         }

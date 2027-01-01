@@ -126,7 +126,7 @@ void FlatButton::keyPressEvent(QKeyEvent *e)
 
 QString tipFor(const QString &text, const QKeySequence &key)
 {
-    return key.isEmpty() ? text : u"%1 (%2)"_s.arg(text, key.toString(QKeySequence::NativeText));
+    return key.isEmpty() ? text : u"%1 (%2)"_s.arg(text, keyText(key));
 }
 
 FlatButton *commandButton(const CommandRegistry &commands, const QString &id, QWidget *parent)

@@ -2,6 +2,7 @@
 
 #include "view/format.h"
 
+#include <QApplication>
 #include <QLabel>
 #include <QScrollBar>
 #include <QStackedLayout>
@@ -74,7 +75,19 @@ FolderPage::FolderPage(AppContext &ctx, const qtx::ViewSpec &spec, std::shared_p
 
 void FolderPage::resizeEvent(QResizeEvent *) { strip_->raise(); }
 bool FolderPage::showsState() const { return stack_->currentWidget() == state_; }
-QWidget *FolderPage::focusTarget() const { return view_; }
+QWidget *FolderPage::focusTarget() const { return showsState() ? static_cast<QWidget *>(state_) : view_; }
+
+void FolderPage::showWidget(QWidget *w)
+{
+    if (stack_->currentWidget() == w)
+        return;
+    const bool focused = stack_->currentWidget()->isAncestorOf(QApplication::focusWidget()) || stack_->currentWidget()->hasFocus();
+    w->show(); // a hidden widget cannot take the focus
+    stack_->setCurrentWidget(w);
+    setFocusProxy(w);
+    if (focused)
+        w->setFocus(Qt::OtherFocusReason);
+}
 
 QString FolderPage::title() const
 {
@@ -122,7 +135,7 @@ void FolderPage::updateState()
         controller_->setSpec(spec);
     };
     if (!s.view->rows.empty() || !s.view->listing->complete) {
-        stack_->setCurrentWidget(view_);
+        showWidget(view_);
         return;
     }
     StatePanel::Content content;
@@ -138,7 +151,7 @@ void FolderPage::updateState()
     }
     if (!showsState() || state_->content().title != content.title || state_->content().body != content.body)
         state_->setContent(content);
-    stack_->setCurrentWidget(state_);
+    showWidget(state_);
 }
 
 void FolderPage::fail(const QString &path, const qtx::Status &status)
@@ -166,7 +179,7 @@ void FolderPage::fail(const QString &path, const qtx::Status &status)
     default: content.actions.append(again);
     }
     state_->setContent(content);
-    stack_->setCurrentWidget(state_);
+    showWidget(state_);
     Q_EMIT shown();
 }
 

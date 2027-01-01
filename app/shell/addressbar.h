@@ -31,7 +31,7 @@ Q_SIGNALS:
     void folderRequested(const QString &path);
     void folderInTabRequested(const QString &path);
     void fileRequested(const QString &path);
-    void editingFinished();
+    void editingFinished(bool hadFocus);
 
 protected:
     void paintEvent(QPaintEvent *) override;

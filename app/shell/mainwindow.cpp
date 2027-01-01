@@ -85,8 +85,7 @@ MainWindow::MainWindow(AppContext &ctx, QWidget *parent) : QMainWindow(parent), 
     registerViewCommands();
     if (extend)
         extend(*this);
-    connect(commands_, &CommandRegistry::changed, this, &MainWindow::bindShortcuts);
-    connect(commands_, &CommandRegistry::changed, this, &MainWindow::fillCommandRow);
+    connect(commands_, &CommandRegistry::changed, this, &MainWindow::showCommands);
     connect(commands_, &CommandRegistry::stateChanged, this, &MainWindow::syncCommandRow);
     connect(&ctx_, &AppContext::volumeChanged, this, [this](const qtx::VolumeState &state) {
         updateIndexState();
@@ -197,8 +196,8 @@ void MainWindow::buildUi()
     });
     connect(address_, &AddressBar::folderInTabRequested, this, [this](const QString &path) { openInNewTab(path); });
     connect(address_, &AddressBar::fileRequested, this, &MainWindow::openFile);
-    connect(address_, &AddressBar::editingFinished, this, [this] {
-        if (!focusWidget() || focusWidget() == address_->field())
+    connect(address_, &AddressBar::editingFinished, this, [this](bool hadFocus) {
+        if (hadFocus)
             page().focusTarget()->setFocus();
     });
     connect(filter_, &QLineEdit::textEdited, this, &MainWindow::applyFilter);
@@ -307,7 +306,7 @@ void MainWindow::registerCommands()
          }, .enabled = [this] { return !closed_.isEmpty(); }});
     add({.id = u"nextTab"_s, .text = u"Next tab"_s, .key = QKeySequence(Qt::CTRL | Qt::Key_Tab), .run = [this] { setCurrentPage((tabs_->current() + 1) % tabs_->count()); },
          .enabled = [this] { return tabs_->count() > 1; }});
-    add({.id = u"previousTab"_s, .text = u"Previous tab"_s, .key = QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Tab), .more = {QKeySequence(Qt::CTRL | Qt::Key_Backtab)},
+    add({.id = u"previousTab"_s, .text = u"Previous tab"_s, .key = QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Tab),
          .run = [this] { setCurrentPage((tabs_->current() + tabs_->count() - 1) % tabs_->count()); }, .enabled = [this] { return tabs_->count() > 1; }});
     for (int i = 1; i <= 9; ++i) {
         const auto target = [this, i] { return i == 9 ? tabs_->count() - 1 : i - 1; };
@@ -378,6 +377,14 @@ void MainWindow::registerViewCommands()
                  Theme::instance().setMode(mode);
                  commands_->refresh();
              }, .checked = [mode = t.mode] { return Theme::instance().mode() == mode; }});
+}
+
+void MainWindow::showCommands()
+{
+    if (order_.isEmpty())
+        return; // commands look at the current page; the first one calls this again
+    bindShortcuts();
+    fillCommandRow();
 }
 
 void MainWindow::bindShortcuts()
@@ -567,6 +574,8 @@ void MainWindow::setCurrentPage(int index)
         return;
     const bool focus = pages_->isAncestorOf(focusWidget()) || !focusWidget() || tabs_->isAncestorOf(focusWidget());
     pages_->setCurrentWidget(p);
+    if (rowButtons_.isEmpty())
+        showCommands();
     tabs_->setCurrent(index);
     p->activate();
     if (focus && !isMapShown())
@@ -771,8 +780,9 @@ void MainWindow::setSidebarShown(bool on)
     } else {
         ctx_.settings.sidebar = on;
     }
+    const bool focused = sidebar_->hasFocus();
     layoutSidebar();
-    if (!on && !focusWidget())
+    if (!on && focused)
         page().focusTarget()->setFocus();
     if (sidebarOver_)
         sidebar_->setFocus(Qt::ShortcutFocusReason);
@@ -925,7 +935,7 @@ QAction *MainWindow::addTo(QMenu *menu, const Command &c) const
 {
     QString text = QString(c.text).replace(u'&', u"&&"_s);
     if (!c.key.isEmpty())
-        text += u'\t' + c.key.toString(QKeySequence::NativeText);
+        text += u'\t' + keyText(c.key);
     QAction *action = menu->addAction(text);
     action->setEnabled(CommandRegistry::isEnabled(c));
     if (c.checked) {

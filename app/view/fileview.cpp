@@ -401,8 +401,9 @@ void FileView::paintDetails(QPainter &p, const QRect &r, int index, const RowTex
         p.drawStaticText(QPointF(at.size.right() + 1 - t.size.size().width(), y), t.size);
     if (size != qtx::kUnknownSize && size > 0 && shown_.largest > 0) {
         const int most = qMin(kMeasureMax, at.size.width() - 8);
-        const int width = qMax(1, int(double(most) * double(size) / double(shown_.largest) + 0.5));
-        p.fillRect(at.size.right() + 1 - width, r.bottom() - 4, width, 2, tok(Tok::Measure));
+        const int width = int(double(most) * double(size) / double(shown_.largest) + 0.5);
+        if (width >= 2) // less looks like dirt
+            p.fillRect(at.size.right() + 1 - width, r.bottom() - 4, width, 2, tok(Tok::Measure));
     }
 }
 

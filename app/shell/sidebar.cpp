@@ -30,6 +30,7 @@ Sidebar::Sidebar(AppContext &ctx, QWidget *parent) : VirtualView(parent), ctx_(c
     setAccessibleName(u"Folders"_s);
     setSelecting(Selecting::One);
     setAcceptDrops(true);
+    setAutoFillBackground(true); // behind the scroll bar; the palette's window colour is `chrome`
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     showFiles_ = ctx.settings.sidebarFiles;
     showHidden_ = ctx.settings.showHidden;

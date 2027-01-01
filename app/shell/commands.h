@@ -39,6 +39,8 @@ inline constexpr QLatin1StringView
     EnlargePreview{"enlargePreview"}, Search{"search"}, Palette{"palette"};
 }
 
+QString keyText(const QKeySequence &); // as shown to the user; empty for no key
+
 class CommandRegistry : public QObject {
     Q_OBJECT
 public:

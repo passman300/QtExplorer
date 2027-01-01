@@ -45,6 +45,7 @@ private:
     void fail(const QString &path, const qtx::Status &);
     void updateState();
     void tryReveal();
+    void showWidget(QWidget *); // takes the focus along
 
     TabController *controller_;
     FileView *view_;
