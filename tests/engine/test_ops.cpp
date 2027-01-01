@@ -150,10 +150,22 @@ std::map<std::string, std::string> tree(const std::string &root)
 #else
         const std::string key = e.path().lexically_relative(top).string(); // odd bytes as they are
 #endif
-        out[key] = e.is_symlink() ? "-> " + std::filesystem::read_symlink(e.path()).generic_string()
-            : e.is_directory()    ? "<dir>"
-            : e.is_regular_file() ? std::to_string(e.file_size()) + ":" + readFile(joinPath(root, key)).substr(0, 64)
-                                  : "<special>";
+        const auto describe = [&]() -> std::string {
+            return e.is_symlink()     ? "-> " + std::filesystem::read_symlink(e.path()).generic_string()
+                : e.is_directory()    ? "<dir>"
+                : e.is_regular_file() ? std::to_string(e.file_size()) + ":" + readFile(joinPath(root, key)).substr(0, 64)
+                                      : "<special>";
+        };
+#ifdef _WIN32 // after a cancel the shell may still be removing the files it was busy with
+        try {
+            out[key] = describe();
+        } catch (const std::filesystem::filesystem_error &) {
+            if (GetFileAttributesW(e.path().c_str()) != INVALID_FILE_ATTRIBUTES)
+                throw;
+        }
+#else
+        out[key] = describe();
+#endif
     }
     return out;
 }

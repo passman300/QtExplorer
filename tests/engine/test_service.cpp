@@ -302,9 +302,11 @@ TEST(service, fast_scan)
     CHECK_EQ(f.fake->prompts, 0); // never without being asked
 
     f.service->fastScan(f.tree);
-    REQUIRE(f.ui.until([&] { return f.states.back().fastScanning; }));
-    CHECK_EQ(f.states.back().phase, VolumeState::Scanning);
-    CHECK_EQ(f.states.back().source, VolumeState::Walk); // the old index is usable meanwhile
+    // Look through all reports: the scan may have ended before this thread sees the first.
+    const auto scanning = [&] { return std::ranges::find(f.states, true, &VolumeState::fastScanning); };
+    REQUIRE(f.ui.until([&] { return scanning() != f.states.end(); }));
+    CHECK_EQ(scanning()->phase, VolumeState::Scanning);
+    CHECK_EQ(scanning()->source, VolumeState::Walk); // the old index is usable meanwhile
     REQUIRE(f.settled());
     const VolumeState s = f.states.back();
     CHECK_EQ(s.phase, VolumeState::Ready);

@@ -337,9 +337,11 @@ void runShell(Work &w, Verb verb, std::vector<ShellItem> &items, void *ownerWind
         op->GetAnyOperationsAborted(&aborted);
         if (aborted && !sink.wouldNuke)
             w.cutShort = true;
+        // Inside a folder the shell obeys our cancel without calling the batch aborted.
+        const bool stopped = aborted || w.cutShort;
         // The shell reports a folder as done when it begins with it. After a cancel, the
         // last one it began with is most likely incomplete.
-        for (size_t i = items.size(); aborted && i-- > 0;) {
+        for (size_t i = items.size(); stopped && i-- > 0;) {
             ShellItem &item = items[i];
             if (!item.done)
                 continue;
@@ -355,7 +357,7 @@ void runShell(Work &w, Verb verb, std::vector<ShellItem> &items, void *ownerWind
                 continue;
             if (sink.wouldNuke) {
                 item.why = Why::NoTrash;
-            } else if (!aborted) { // nobody told us about it; do not call that a cancel
+            } else if (!stopped) { // nobody told us about it; do not call that a cancel
                 item.why = FAILED(hr) ? whyOfResult(hr) : Why::Io;
                 item.status = FAILED(hr) ? statusOf(hr) : Status{Err::Io, 0};
             }

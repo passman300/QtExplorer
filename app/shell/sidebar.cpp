@@ -50,6 +50,7 @@ Sidebar::Sidebar(AppContext &ctx, QWidget *parent) : VirtualView(parent), ctx_(c
 void Sidebar::flatten()
 {
     const QString keep = current() >= 0 ? pathAt(current()) : QString();
+    const Kind keepKind = keep.isEmpty() ? Kind::Heading : rows_[size_t(current())].kind;
     const int scroll = verticalScrollBar()->value();
     rows_.clear();
     rows_.push_back({Kind::Heading, 0, 0});
@@ -73,7 +74,15 @@ void Sidebar::flatten()
         rows_.push_back({Kind::Bin});
     setCount(int(rows_.size()));
     verticalScrollBar()->setValue(scroll);
-    if (const int row = keep.isEmpty() ? -1 : rowOf(keep); row >= 0) {
+    // The home folder can be a place and a folder in the tree: stay on the one that was current.
+    int row = keep.isEmpty() ? -1 : rowOf(keep);
+    for (int i = row; i >= 0 && i < int(rows_.size()); ++i) {
+        if (rows_[size_t(i)].kind == keepKind && pathAt(i) == keep) {
+            row = i;
+            break;
+        }
+    }
+    if (row >= 0) {
         IndexRanges one;
         one.add(row, row + 1);
         setSelection(std::move(one), row);

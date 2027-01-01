@@ -369,11 +369,30 @@ private Q_SLOTS:
         for (QString p = s.root; p != at; p = parentOf(p))
             steps.prepend(p);
         s.window->commands().run(u"showHidden"); // the temporary path may contain hidden folders
-        bar.setExpanded(bar.rowOf(at), true);
+        // On Windows the path leads through the home folder, which is also a place above the
+        // drives, and a place does not open.
+        const auto inTree = [&](const QString &path) {
+            for (int i = 0; i < bar.count(); ++i) {
+                if (bar.isExpandable(i) && bar.pathAt(i) == path)
+                    return i;
+            }
+            return -1;
+        };
+        bar.setExpanded(inTree(at), true);
         for (const QString &step : std::as_const(steps)) {
-            QTRY_VERIFY2(bar.rowOf(step) >= 0, qPrintable(step));
-            bar.setExpanded(bar.rowOf(step), true);
+            QTRY_VERIFY2(inTree(step) >= 0, qPrintable(step));
+            bar.setExpanded(inTree(step), true);
         }
+        // A folder that is also pinned: what is current in the tree stays in the tree.
+        QTRY_VERIFY(inTree(s.at(u"child"_s)) >= 0);
+        bar.pin(s.at(u"child"_s));
+        QVERIFY(bar.rowOf(s.at(u"child"_s)) < inTree(s.at(u"child"_s)));
+        bar.setCurrent(inTree(s.at(u"child"_s)));
+        bar.setExpanded(bar.current(), true);
+        QTRY_VERIFY(inTree(s.at(u"child/grandchild"_s)) >= 0);
+        QCOMPARE(bar.current(), inTree(s.at(u"child"_s)));
+        bar.setExpanded(bar.current(), false);
+        bar.unpin(s.at(u"child"_s));
         QTRY_VERIFY(bar.rowOf(s.at(u"child"_s)) >= 0);
         QCOMPARE(bar.rowOf(s.at(u"file"_s)), -1);
         s.window->commands().run(u"sidebarFiles");
