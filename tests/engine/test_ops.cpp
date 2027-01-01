@@ -11,10 +11,13 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <thread>
 
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include "ops/linux_p.h"
+
 #include <fcntl.h>
 #include <fstream>
 #include <sched.h>
@@ -876,6 +879,148 @@ TEST(ops, what_appears_in_a_source_during_a_move_is_kept)
         return test::skip("too fast to interfere");
     CHECK_EQ(readFile(t.dir / "src/late"), "written during the move");
     CHECK_EQ(why(r), Why::Changed);
+}
+
+namespace {
+
+// Acts while an operation runs, at an exact moment: when it reports the file number `when`
+// of "first" and "second". Reports arrive on the working thread, and one that takes this
+// long is followed by every later one.
+struct Swap {
+    using Act = std::function<void(const std::string &reported)>;
+    Swap(int when, Act act) : when_(when), act_(std::move(act)) {}
+    std::function<void(OpProgress)> hook()
+    {
+        return [this](OpProgress p) {
+            if ((p.current == "first" || p.current == "second") && ++seen_ == when_) {
+                done = true;
+                act_(p.current);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(55));
+        };
+    }
+    bool done = false;
+
+private:
+    int when_, seen_ = 0;
+    Act act_;
+};
+
+// src/a/first and src/b/second, and an outside folder that no operation may touch.
+struct SwapRig {
+    test::TempDir dir;
+    std::string src = dir.dir("src"), outside = dir.dir("outside"), dst = dir.dir("dst");
+    SwapRig()
+    {
+        dir.dir("src/a/sub");
+        dir.dir("src/b/sub");
+        writeFile(src + "/a/first", "1");
+        writeFile(src + "/b/second", "2");
+        writeFile(outside + "/first", "canary");
+        writeFile(outside + "/second", "canary");
+    }
+    bool canariesLive() const
+    {
+        return readFile(outside + "/first") == "canary" && readFile(outside + "/second") == "canary";
+    }
+    // The folder that the operation has not come to yet; the system decides on the order.
+    static std::string otherThan(const std::string &reported) { return reported == "first" ? "/b" : "/a"; }
+    void link(const std::string &at, const std::string &to) const
+    {
+        std::filesystem::rename(at, dir / "aside");
+        std::filesystem::create_directory_symlink(to, at);
+    }
+    OpResult copy(Swap &swap, bool move) const
+    {
+        ops::Work w(CancelToken{}, swap.hook());
+        w.result.items.push_back({src, dst + "/src", {}, Why::None});
+        std::vector<ops::Action> actions{{src, dst + "/src", ops::lookup(src), false, 0}};
+        ops::copyTrees(w, actions, move);
+        return std::move(w.result);
+    }
+};
+
+} // namespace
+
+TEST(ops, delete_never_follows_a_folder_that_became_a_link)
+{
+    const SwapRig t;
+    std::string other;
+    Swap swap(1, [&](const std::string &now) { t.link(t.src + (other = t.otherThan(now)), t.outside); });
+    ops::Work w(CancelToken{}, swap.hook());
+    w.result.items.push_back({t.src, {}, {}, Why::None});
+    ops::removeTrees(w, {t.src});
+    CHECK(swap.done);
+    CHECK(t.canariesLive());
+    CHECK(exists(t.dir / "aside/first") || exists(t.dir / "aside/second"));
+    CHECK_EQ(w.result.items[0].why, Why::Changed);
+    CHECK(exists(t.src + other));
+}
+
+TEST(ops, delete_never_follows_a_swapped_parent)
+{
+    const SwapRig t;
+    t.dir.dir("outside/a");
+    writeFile(t.outside + "/a/first", "canary");
+    Swap swap(1, [&](const std::string &) { t.link(t.src, t.outside); });
+    ops::Work w(CancelToken{}, swap.hook());
+    const std::vector<std::string> paths{t.src + "/b", t.src + "/a"};
+    w.result.items = {{paths[0], {}, {}, Why::None}, {paths[1], {}, {}, Why::None}};
+    ops::removeTrees(w, paths);
+    CHECK(swap.done);
+    CHECK_EQ(readFile(t.outside + "/a/first"), "canary");
+    CHECK(t.canariesLive());
+}
+
+TEST(ops, copy_never_reads_through_a_folder_that_became_a_link)
+{
+    const SwapRig t;
+    Swap swap(1, [&](const std::string &now) { t.link(t.src + t.otherThan(now), t.outside); });
+    const OpResult r = t.copy(swap, false);
+    CHECK(swap.done);
+    CHECK(exists(t.dst + "/src/a/first") != exists(t.dst + "/src/b/second"));
+    CHECK_EQ(r.items[0].why, Why::Changed);
+}
+
+TEST(ops, copy_never_writes_through_a_folder_that_became_a_link)
+{
+    const SwapRig t;
+    std::filesystem::permissions(t.outside, std::filesystem::perms(0751));
+    std::filesystem::remove(t.outside + "/first");
+    std::filesystem::remove(t.outside + "/second");
+    Swap swap(1, [&](const std::string &now) { t.link(t.dst + "/src" + t.otherThan(now), t.outside); });
+    const OpResult r = t.copy(swap, false);
+    CHECK(swap.done);
+    CHECK(tree(t.outside).empty());
+    CHECK_EQ(unsigned(std::filesystem::status(t.outside).permissions()), 0751u);
+    CHECK_EQ(r.items[0].why, Why::Changed);
+}
+
+TEST(ops, move_never_removes_through_a_folder_that_became_a_link)
+{
+    const SwapRig t;
+    // The originals themselves are moved away, so that only the way to them has changed.
+    Swap swap(2, [&](const std::string &now) { t.link(t.src + t.otherThan(now), t.dir / "aside"); });
+    const OpResult r = t.copy(swap, true);
+    CHECK(swap.done);
+    CHECK(exists(t.dir / "aside/first") || exists(t.dir / "aside/second"));
+    CHECK(exists(t.dir / "aside/sub"));
+    CHECK(exists(t.dst + "/src/a/first") && exists(t.dst + "/src/b/second"));
+    CHECK_EQ(r.items[0].why, Why::Changed);
+}
+
+TEST(ops, move_removes_only_the_folder_that_it_merged)
+{
+    const SwapRig t;
+    std::filesystem::remove(t.src + "/a/first");
+    t.dir.dir("dst/src/a/sub");
+    t.dir.dir("outside/a/sub");
+    ops::Work w(CancelToken{}, nullptr);
+    OpRequest r = request(OpKind::Move, {t.src}, t.dst);
+    ops::Plan plan = ops::planTransfer(r, w, nullptr);
+    t.link(t.src, t.outside);
+    ops::transfer(w, std::move(plan), true, nullptr);
+    CHECK(exists(t.outside + "/a/sub"));
 }
 
 #endif // !_WIN32

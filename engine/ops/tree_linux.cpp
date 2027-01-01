@@ -13,6 +13,7 @@
 #include <linux/fs.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/xattr.h>
 
 namespace qtx::ops {
@@ -22,7 +23,15 @@ namespace {
 constexpr uint32_t kNone = UINT32_MAX;
 constexpr int kReplaced = -1; // instead of an errno: something else took its place since the scan
 constexpr size_t kBuffer = 256 * 1024;
+constexpr size_t kOpenDepth = 24; // folders that one thread holds open, per tree
 constexpr size_t kStep = 16 * 1024 * 1024; // between two looks at the cancel token
+
+struct Id {
+    dev_t dev = 0;
+    ino_t ino = 0; // 0: not seen yet
+    bool operator==(const Id &) const = default;
+};
+Id idOf(const struct stat &st) { return {st.st_dev, st.st_ino}; }
 
 struct Node {
     uint32_t parent = kNone; // kNone: a root, named by roots_[root]
@@ -33,6 +42,7 @@ struct Node {
     uint8_t type = DT_UNKNOWN;
     struct stat st {}; // of the source; refreshed from the open file when it is copied
     uint64_t hash = 0; // Digest path
+    Id made;           // the folder that makeFolder() created
 };
 
 struct Root {
@@ -40,6 +50,7 @@ struct Root {
     bool replace = false;
     size_t item = 0;
     bool troubled = false; // something in it failed or was not reached
+    Id fromDir, toDir;     // the folders that hold `from` and `to`, as scan() found them
 };
 
 bool sameFile(const struct stat &a, const struct stat &b)
@@ -50,7 +61,9 @@ bool sameFile(const struct stat &a, const struct stat &b)
 }
 
 // A snapshot of some trees, taken before anything changes. What appears in them later is
-// neither copied nor deleted, and a copy into a tree cannot chase its own output.
+// neither copied nor deleted, and a copy into a tree cannot chase its own output. Every
+// folder is reached from the one above it, without following a link, and has to be the one
+// that the scan saw or the copy made: a folder swapped for a link leads nowhere.
 class Trees {
 public:
     explicit Trees(Work &w) : w_(w) {}
@@ -61,7 +74,7 @@ public:
         n.root = uint32_t(roots_.size());
         n.hash = Digest::root();
         nodes_.push_back(n);
-        roots_.push_back({std::move(from), std::move(to), replace, item, false});
+        roots_.push_back({std::move(from), std::move(to), replace, item, false, {}, {}});
     }
 
     void scan();
@@ -76,12 +89,20 @@ public:
     const Node &rootNode(size_t i) const { return nodes_[i]; } // the first nodes are the roots
 
 private:
+    class Chain; // the way to one folder
     struct Dirs; // one thread's open folders
     std::string_view name(const Node &n) const { return {names_.data() + n.nameOff, n.nameLen}; }
+    std::string nodeName(uint32_t i, bool target) const;
     std::string path(uint32_t i, bool target) const;
-    void fail(uint32_t i, int error) { fail(i, whyOf(osStatus(uint32_t(error))), osStatus(uint32_t(error))); }
+    void fail(uint32_t i, int error)
+    {
+        if (error == kReplaced)
+            return fail(i, Why::Changed);
+        const Status status = osStatus(uint32_t(error));
+        fail(i, whyOf(status), status);
+    }
     void fail(uint32_t i, Why, Status = {});
-    bool makeFolder(uint32_t i);
+    bool makeFolder(uint32_t i, Chain &);
     void copyNode(uint32_t i, Dirs &);
     int copyFile(Node &, int from, const char *name, int to, const char *target, bool replace);
     int copyData(int in, int out, const struct stat &);
@@ -99,64 +120,134 @@ private:
     const uint32_t tempId_ = std::random_device{}();
 };
 
+class Trees::Chain {
+public:
+    Chain(const Trees &t, bool target) : t_(t), target_(target) {}
+    int error = 0; // why the last call returned -1
+
+    // The open folder that holds root r.
+    int above(const Root &r)
+    {
+        const std::string &path = target_ ? r.to : r.from;
+        if (!top_ || !within(path, topPath_)) {
+            topPath_ = parentPath(path);
+            const Loc at(topPath_); // the user's own path: links in it count
+            top_ = Fd(::openat(at.dir, at.name, O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+            struct stat st;
+            if (!top_ || ::fstat(top_.get(), &st) != 0) {
+                error = errno;
+                top_ = Fd();
+                return -1;
+            }
+            topId_ = idOf(st);
+        }
+        const Id &seen = target_ ? r.toDir : r.fromDir;
+        if (seen.ino && seen != topId_) {
+            error = kReplaced;
+            return -1;
+        }
+        return top_.get();
+    }
+    Id aboveId() const { return topId_; } // of what above() returned
+
+    // The open folder that is node i.
+    int folder(uint32_t i)
+    {
+        todo_.clear();
+        uint32_t at = i;
+        for (;; at = t_.nodes_[at].parent) {
+            while (!open_.empty() && (at == kNone || open_.back().node > at))
+                open_.pop_back(); // parents have lower numbers, so this is not on the way
+            if (at == kNone || (!open_.empty() && open_.back().node == at))
+                break;
+            todo_.push_back(at);
+        }
+        int dir = open_.empty() ? above(t_.roots_[t_.nodes_[i].root]) : open_.back().fd.get();
+        for (size_t k = todo_.size(); dir >= 0 && k-- > 0;) {
+            const Node &n = t_.nodes_[todo_[k]];
+            Fd next = enter(dir, t_.nodeName(todo_[k], target_), target_ ? n.made : idOf(n.st));
+            dir = next.get();
+            if (!next)
+                break;
+            if (open_.size() == kOpenDepth)
+                open_.erase(open_.begin());
+            open_.push_back({todo_[k], std::move(next)});
+        }
+        return dir;
+    }
+
+    // The open folder that holds node i.
+    int holding(uint32_t i)
+    {
+        const Node &n = t_.nodes_[i];
+        return n.parent == kNone ? above(t_.roots_[n.root]) : folder(n.parent);
+    }
+
+private:
+    struct Level {
+        uint32_t node;
+        Fd fd;
+    };
+    Fd enter(int dir, const std::string &name, const Id &seen)
+    {
+        Fd fd(::openat(dir, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        struct stat st;
+        if (!fd || ::fstat(fd.get(), &st) != 0)
+            error = errno == ENOTDIR || errno == ELOOP ? kReplaced : errno;
+        else if (idOf(st) != seen)
+            error = kReplaced;
+        else
+            return fd;
+        return Fd();
+    }
+    static bool within(const std::string &path, const std::string &dir) // directly
+    {
+        const size_t slash = path.rfind('/');
+        return !dir.empty() && slash != std::string::npos
+            && std::string_view(path).substr(0, std::max<size_t>(slash, 1)) == dir;
+    }
+
+    const Trees &t_;
+    const bool target_;
+    std::string topPath_;
+    Fd top_;
+    Id topId_;
+    std::vector<Level> open_; // each in the one before it; the upper ones may be closed
+    std::vector<uint32_t> todo_;
+};
+
 struct Trees::Dirs {
     const Trees &t;
     const bool targets;
-    uint32_t parent = kNone;
-    std::string fromPath, toPath; // of the folders open now, for roots
-    Fd from, to;
-    std::unique_ptr<char[]> buffer;
+    Chain fromChain{t, false}, toChain{t, true};
+    int from = -1, to = -1;
     std::string name, target; // NUL-terminated for the system calls
     int error = 0;
-
-    bool open(const std::string &path, Fd &out)
-    {
-        const Loc at(path);
-        out = Fd(::openat(at.dir, at.name, O_RDONLY | O_DIRECTORY | O_CLOEXEC));
-        error = out ? 0 : errno;
-        return bool(out);
-    }
 
     // Opens the folders that hold node i and sets its names.
     bool enter(uint32_t i)
     {
-        const Node &n = t.nodes_[i];
-        if (n.parent != kNone) {
-            name.assign(t.name(n));
-            target = name;
-            if (n.parent == parent && from && (to || !targets))
-                return true;
-            parent = n.parent;
-            fromPath.clear();
-            toPath.clear();
-            from = Fd();
-            return open(t.path(parent, false), from) && (!targets || open(t.path(parent, true), to));
+        name = t.nodeName(i, false);
+        if ((from = fromChain.holding(i)) < 0) {
+            error = fromChain.error;
+            return false;
         }
-        const Root &r = t.roots_[n.root];
-        name = baseName(r.from);
-        target = baseName(r.to);
-        parent = kNone;
-        const auto within = [](const std::string &p, const std::string &base, const std::string &dir) {
-            const size_t slash = p.size() > dir.size() && dir != "/" ? 1 : 0;
-            return !dir.empty() && p.size() == dir.size() + slash + base.size() && p.starts_with(dir);
-        };
-        if (!from || !within(r.from, name, fromPath)) {
-            fromPath = parentPath(r.from);
-            if (!open(fromPath, from)) {
-                fromPath.clear();
-                return false;
-            }
-        }
-        if (targets && (!to || !within(r.to, target, toPath))) {
-            toPath = parentPath(r.to);
-            if (!open(toPath, to)) {
-                toPath.clear();
-                return false;
-            }
-        }
-        return true;
+        if (!targets)
+            return true;
+        target = t.nodeName(i, true);
+        to = toChain.holding(i);
+        error = toChain.error;
+        return to >= 0;
     }
 };
+
+std::string Trees::nodeName(uint32_t i, bool target) const
+{
+    const Node &n = nodes_[i];
+    if (n.parent != kNone)
+        return std::string(name(n));
+    return baseName(target ? roots_[n.root].to : roots_[n.root].from);
+}
 
 std::string Trees::path(uint32_t i, bool target) const
 {
@@ -184,16 +275,25 @@ void Trees::scan()
 {
     w_.itemsTotal += nodes_.size();
     uint64_t bytes = 0;
+    Chain sources(*this, false), targets(*this, true);
     for (uint32_t i = 0; i < nodes_.size(); ++i) {
         if (w_.stopped())
             return;
         Node n = nodes_[i];
         if (n.parent == kNone) {
-            const std::string &from = roots_[n.root].from;
-            const Loc at(from);
-            if (::fstatat(at.dir, at.name, &nodes_[i].st, AT_SYMLINK_NOFOLLOW) != 0) {
-                fail(i, errno);
+            Root &r = roots_[n.root];
+            const int from = sources.above(r);
+            r.fromDir = sources.aboveId();
+            if (from < 0 || ::fstatat(from, nodeName(i, false).c_str(), &nodes_[i].st, AT_SYMLINK_NOFOLLOW) != 0) {
+                fail(i, from < 0 ? sources.error : errno);
                 continue;
+            }
+            if (!r.to.empty()) {
+                if (targets.above(r) < 0) {
+                    fail(i, targets.error);
+                    continue;
+                }
+                r.toDir = targets.aboveId();
             }
             n.type = nodes_[i].type = IFTODT(nodes_[i].st.st_mode);
             if (n.type == DT_REG)
@@ -202,13 +302,19 @@ void Trees::scan()
         if (n.type != DT_DIR)
             continue;
         const std::string dir = path(i, false);
-        const Loc at(dir);
-        Fd fd(::openat(at.dir, at.name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        const int above = sources.holding(i);
+        if (above < 0) {
+            fail(i, sources.error);
+            continue;
+        }
+        Fd fd(::openat(above, nodeName(i, false).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
         struct statx own;
-        if (!fd || ::statx(fd.get(), "", AT_EMPTY_PATH, STATX_MODE, &own) != 0) {
+        if (!fd || ::statx(fd.get(), "", AT_EMPTY_PATH, STATX_MODE | STATX_INO, &own) != 0) {
             fail(i, errno);
             continue;
         }
+        nodes_[i].st.st_dev = makedev(own.stx_dev_major, own.stx_dev_minor);
+        nodes_[i].st.st_ino = own.stx_ino;
 #ifdef STATX_ATTR_MOUNT_ROOT
         // Never delete through a mount point into another volume.
         if (roots_[n.root].to.empty() && (own.stx_attributes & STATX_ATTR_MOUNT_ROOT)) {
@@ -278,7 +384,7 @@ void Trees::eachInParallel(const std::vector<uint32_t> &files,
     std::atomic<size_t> next{0};
     const bool targets = !roots_.empty() && !roots_.front().to.empty();
     const auto run = [&] {
-        Dirs dirs{*this, targets, kNone, {}, {}, Fd(), Fd(), nullptr, {}, {}, 0};
+        Dirs dirs{.t = *this, .targets = targets, .name = {}, .target = {}};
         for (size_t at; (at = next.fetch_add(8)) < files.size();) {
             for (size_t k = at; k < std::min(at + 8, files.size()); ++k)
                 fn(files[k], dirs);
@@ -326,16 +432,23 @@ void copyMetadata(int in, int out, const struct stat &st)
     (void)::futimens(out, times);
 }
 
-bool Trees::makeFolder(uint32_t i)
+bool Trees::makeFolder(uint32_t i, Chain &targets)
 {
     Node &n = nodes_[i];
-    const std::string to = path(i, true);
-    const Loc at(to);
+    const int dir = targets.holding(i);
+    const std::string name = nodeName(i, true);
+    struct stat st;
     // Private until finishFolders() applies the real mode.
-    if (::mkdirat(at.dir, at.name, 0700) != 0) {
-        fail(i, errno);
+    if (dir < 0 || ::mkdirat(dir, name.c_str(), 0700) != 0
+        || ::fstatat(dir, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        fail(i, dir < 0 ? targets.error : errno);
         return false;
     }
+    if (!S_ISDIR(st.st_mode)) {
+        fail(i, kReplaced);
+        return false;
+    }
+    n.made = idOf(st);
     n.state = Node::Done;
     w_.addDone(1);
     return true;
@@ -542,7 +655,7 @@ void Trees::copyNode(uint32_t i, Dirs &dirs)
     w_.tick(dirs.name);
     const bool replace = n.parent == kNone && roots_[n.root].replace;
     const char *name = dirs.name.c_str(), *target = dirs.target.c_str();
-    const int from = dirs.from.get(), to = dirs.to.get();
+    const int from = dirs.from, to = dirs.to;
     int error = 0;
     if (n.type == DT_REG) {
         error = copyFile(n, from, name, to, target, replace);
@@ -572,8 +685,6 @@ void Trees::copyNode(uint32_t i, Dirs &dirs)
     }
     if (error == ECANCELED)
         return; // stays Waiting
-    if (error == kReplaced)
-        return fail(i, Why::Changed);
     if (error)
         return fail(i, error);
     n.state = Node::Done;
@@ -583,6 +694,7 @@ void Trees::copyNode(uint32_t i, Dirs &dirs)
 void Trees::copy()
 {
     std::vector<uint32_t> files;
+    Chain targets(*this, true);
     for (uint32_t i = 0; i < nodes_.size(); ++i) {
         Node &n = nodes_[i];
         if (n.state == Node::Failed)
@@ -592,7 +704,7 @@ void Trees::copy()
         else if (w_.stopped())
             break;
         else if (n.parent == kNone || nodes_[n.parent].state == Node::Done)
-            makeFolder(i);
+            makeFolder(i, targets);
     }
     eachInParallel(files, [this](uint32_t i, Dirs &dirs) { copyNode(i, dirs); });
 
@@ -612,37 +724,33 @@ void Trees::copy()
 
 void Trees::finishFolders()
 {
+    Chain sources(*this, false), targets(*this, true);
     for (size_t i = nodes_.size(); i-- > 0;) { // children first: they change the parent's mtime
         const Node &n = nodes_[i];
         if (n.type != DT_DIR || n.state != Node::Done)
             continue;
-        const std::string from = path(uint32_t(i), false), to = path(uint32_t(i), true);
-        const Loc a(from), b(to);
-        const Fd in(::openat(a.dir, a.name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-        const Fd out(::openat(b.dir, b.name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-        if (out)
-            copyMetadata(in.get(), out.get(), n.st);
+        if (const int out = targets.folder(uint32_t(i)); out >= 0)
+            copyMetadata(sources.folder(uint32_t(i)), out, n.st);
     }
 }
 
 bool Trees::flush()
 {
     std::vector<dev_t> seen;
+    Chain targets(*this, true);
     for (size_t i = 0; i < roots_.size(); ++i) {
         if (nodes_[i].state != Node::Done)
             continue;
-        const std::string dir = parentPath(roots_[i].to);
-        const Loc at(dir);
-        const Fd fd(::openat(at.dir, at.name, O_RDONLY | O_DIRECTORY | O_CLOEXEC));
-        struct stat st;
-        if (!fd || ::fstat(fd.get(), &st) != 0) {
-            w_.problem(roots_[i].from, roots_[i].to, Why::Io, lastOsStatus());
+        const dev_t dev = roots_[i].toDir.dev;
+        if (std::find(seen.begin(), seen.end(), dev) != seen.end())
+            continue;
+        seen.push_back(dev);
+        const int dir = targets.above(roots_[i]);
+        if (dir < 0) {
+            w_.problem(roots_[i].from, roots_[i].to, targets.error == kReplaced ? Why::Changed : Why::Io);
             return false;
         }
-        if (std::find(seen.begin(), seen.end(), st.st_dev) != seen.end())
-            continue;
-        seen.push_back(st.st_dev);
-        if (::syncfs(fd.get()) != 0) {
+        if (::syncfs(dir) != 0) {
             const Status status = lastOsStatus();
             w_.problem(roots_[i].from, roots_[i].to, whyOf(status), status);
             return false;
@@ -666,12 +774,12 @@ void Trees::removeSources(bool onlyCopied)
             return fail(i, dirs.error);
         if (onlyCopied) {
             struct stat now;
-            if (::fstatat(dirs.from.get(), dirs.name.c_str(), &now, AT_SYMLINK_NOFOLLOW) != 0)
+            if (::fstatat(dirs.from, dirs.name.c_str(), &now, AT_SYMLINK_NOFOLLOW) != 0)
                 return fail(i, errno);
             if (!sameFile(now, nodes_[i].st))
                 return fail(i, Why::Changed);
         }
-        if (::unlinkat(dirs.from.get(), dirs.name.c_str(), 0) != 0)
+        if (::unlinkat(dirs.from, dirs.name.c_str(), 0) != 0)
             return fail(i, errno);
         if (!onlyCopied) {
             nodes_[i].state = Node::Done;
@@ -680,16 +788,22 @@ void Trees::removeSources(bool onlyCopied)
         }
     });
     std::vector<bool> keep(nodes_.size(), false); // holds something that stays
+    Chain sources(*this, false);
     for (size_t i = nodes_.size(); i-- > 0;) {
         const Node &n = nodes_[i];
         const bool wanted = n.type == DT_DIR && (onlyCopied ? n.state == Node::Done : n.state == Node::Waiting);
         bool gone = wanted && !keep[i];
         if (gone) {
-            const std::string dir = path(uint32_t(i), false);
-            const Loc at(dir);
-            if (::unlinkat(at.dir, at.name, AT_REMOVEDIR) != 0) {
+            const int dir = sources.holding(uint32_t(i));
+            const std::string name = nodeName(uint32_t(i), false);
+            struct stat now;
+            int error = dir < 0                                                         ? sources.error
+                : ::fstatat(dir, name.c_str(), &now, AT_SYMLINK_NOFOLLOW) != 0          ? errno
+                : !S_ISDIR(now.st_mode) || idOf(now) != idOf(n.st)                      ? kReplaced
+                : ::unlinkat(dir, name.c_str(), AT_REMOVEDIR) != 0                      ? errno
+                                                                                        : 0;
+            if (error) {
                 gone = false;
-                const int error = errno;
                 if (error == ENOTEMPTY) // something new appeared in it
                     fail(uint32_t(i), Why::Changed, osStatus(ENOTEMPTY));
                 else

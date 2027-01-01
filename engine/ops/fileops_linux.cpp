@@ -244,12 +244,16 @@ void transfer(Work &w, Plan plan, bool move, void *)
     if (!move)
         return;
     for (size_t i = plan.merged.size(); i-- > 0;) { // emptied by the merge; children first
-        const std::string &from = plan.merged[i].from;
-        const Loc at(from);
+        const Plan::Dir &dir = plan.merged[i];
+        const std::string above = parentPath(dir.from), name = baseName(dir.from);
+        const Loc at(above);
+        const Fd in(::openat(at.dir, at.name, O_PATH | O_DIRECTORY | O_CLOEXEC));
         struct stat st;
-        if (::fstatat(at.dir, at.name, &st, AT_SYMLINK_NOFOLLOW) == 0
-            && ::unlinkat(at.dir, at.name, AT_REMOVEDIR) == 0)
-            w.steps.push_back({.kind = StepKind::RemovedDir, .from = from, .to = {}, .mode = st.st_mode & 07777u});
+        // Only the folder that was merged: a link may have taken the place of one above it.
+        if (in && ::fstatat(in.get(), name.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0
+            && ((uint64_t(major(st.st_dev)) << 32) | minor(st.st_dev)) == dir.dev && st.st_ino == dir.ino
+            && ::unlinkat(in.get(), name.c_str(), AT_REMOVEDIR) == 0)
+            w.steps.push_back({.kind = StepKind::RemovedDir, .from = dir.from, .to = {}, .mode = st.st_mode & 07777u});
     }
 }
 
