@@ -320,9 +320,13 @@ TEST(ops, collisions_and_policies)
     CHECK_EQ(r.problems[0].why, Why::TypeMismatch);
     CHECK_EQ(r.replaced, 1u);
     CHECK_EQ(readFile(dst + "/d/same (2)"), "new d/same");
-    CHECK(t.undo().status); // leaves the replaced file, for which there is no way back
+    const OpResult undone = t.undo();
+    CHECK(undone.status);
+    CHECK_EQ(undone.replaced, 1u); // there is no way back for this one, and undo says so
     CHECK_EQ(readFile(dst + "/f"), "new f");
     CHECK(!exists(dst + "/h (2)"));
+    CHECK(t.redo().status);
+    CHECK_EQ(t.undo().replaced, 1u); // also the second time
 }
 
 TEST(ops, move_merges_folders_and_undo_splits_them)
@@ -482,6 +486,36 @@ TEST(ops, only_what_the_bin_refuses_is_marked_no_trash)
     CHECK_EQ(items[0].why, Why::NoTrash);
     CHECK_EQ(items[1].why, Why::Cancelled);
     CHECK_EQ(items[3].why, Why::Cancelled);
+}
+
+TEST(ops, shutdown_tells_whether_a_worker_is_stuck)
+{
+    test::TempDir dir;
+    writeFile(dir / "f", "1");
+    std::mutex gate;
+    std::unique_lock closed(gate);
+    std::atomic<bool> reached{false};
+    {
+        // Stands in for a system call that does not return.
+        FileOps ops([&](Task) { reached = true; const std::lock_guard wait(gate); });
+        CHECK(ops.shutdown(std::chrono::seconds(2))); // nothing runs
+    }
+    CHECK(FileOps::allWorkersEnded());
+    {
+        FileOps ops([&](Task) { reached = true; const std::lock_guard wait(gate); });
+        ops.start(request(OpKind::Recycle, {}), nullptr, [](OpResult) {});
+        while (!reached)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(!ops.shutdown(std::chrono::milliseconds(30)));
+        const auto start = std::chrono::steady_clock::now();
+        CHECK(!ops.shutdown(std::chrono::seconds(5))); // has waited already
+        CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
+    }
+    CHECK(!FileOps::allWorkersEnded()); // although its FileOps is gone
+    closed.unlock();
+    for (int i = 0; i < 2000 && !FileOps::allWorkersEnded(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(FileOps::allWorkersEnded());
 }
 
 TEST(ops, undo_stack_holds_fifty_steps)
