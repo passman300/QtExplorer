@@ -34,7 +34,8 @@ struct PreviewContent {
     bool vector = false;
     std::shared_ptr<class AnimationReader> animation;
     std::shared_ptr<QTextDocument> text;
-    bool textTruncated = false;
+    bool textTruncated = false; // after 256 KB
+    int textLines = 0;          // or after this many lines, if not 0
     std::shared_ptr<PdfDocument> pdf;
 };
 

@@ -2,7 +2,7 @@
 
 #include "core/types.h"
 #include "images/typeicon.h"
-#include "preview/flatbutton.h"
+#include "preview/panebutton.h"
 #include "preview/format.h"
 #include "preview/panels.h"
 
@@ -209,7 +209,7 @@ void PreviewPane::present(const Item &item, PreviewContent content)
             stack_->addWidget(text_);
             watchKeys(text_->edit());
         }
-        text_->setDocument(std::move(content.text), content.textTruncated);
+        text_->setDocument(std::move(content.text), content.textTruncated, content.textLines);
         stack_->setCurrentWidget(text_);
         break;
     case Kind::Video:
@@ -220,7 +220,7 @@ void PreviewPane::present(const Item &item, PreviewContent content)
             for (QWidget *child : player_->findChildren<QWidget *>())
                 watchKeys(child);
             connect(player_, &PlayerPanel::lengthKnown, this, [this](qint64 ms) {
-                length_ = formatLength(ms);
+                length_ = lengthText(ms);
                 updateDetails();
             });
             connect(player_, &PlayerPanel::failed, this, [this] {
@@ -228,10 +228,10 @@ void PreviewPane::present(const Item &item, PreviewContent content)
                     return;
                 kind_ = Kind::Failed;
                 showMessage(tr("This file couldn't be previewed."));
+                updateDetails();
             });
         }
         stack_->setCurrentWidget(player_);
-        player_->open(item.path, content.kind == Kind::Video);
         break;
     case Kind::Pdf:
         if (!pdf_) {
@@ -250,6 +250,11 @@ void PreviewPane::present(const Item &item, PreviewContent content)
     case Kind::OnlineOnly: showMessage(tr("This file is online only. Open it to download it.")); break;
     }
     updateDetails();
+    if (content.kind == Kind::Video || content.kind == Kind::Audio) {
+        // In its final place first: a paused video is not always drawn again for a new size.
+        layout()->activate();
+        player_->open(item.path, content.kind == Kind::Video);
+    }
     Q_EMIT loaded(item.path);
 }
 
@@ -265,7 +270,7 @@ void PreviewPane::presentSummary()
         if (item.size != UINT64_MAX) // a folder whose size is not known yet
             bytes += item.size;
     }
-    showMessage(tr("%L1 items, %2").arg(selection_.size()).arg(formatSize(bytes)));
+    showMessage(tr("%L1 items, %2").arg(selection_.size()).arg(sizeText(bytes)));
     updateDetails();
     Q_EMIT loaded({});
 }
@@ -299,13 +304,14 @@ void PreviewPane::updateDetails()
             rows.push_back({tr("Type"), type_});
         // A folder without a known size gets no row instead of a wrong one.
         if (!folder || (item.size && item.size != UINT64_MAX))
-            rows.push_back({tr("Size"), formatSize(item.size)});
+            rows.push_back({tr("Size"), sizeText(item.size)});
         if (item.mtimeMs)
-            rows.push_back({tr("Modified"), formatDate(item.mtimeMs)});
+            rows.push_back({tr("Modified"), dateText(item.mtimeMs)});
         if (!dimensions_.isEmpty())
             rows.push_back({tr("Dimensions"), tr("%1 × %2").arg(dimensions_.width()).arg(dimensions_.height())});
-        if (!length_.isEmpty())
-            rows.push_back({tr("Length"), length_});
+        // Its row is there from the start, so that nothing moves when it becomes known.
+        if (!length_.isEmpty() || (shown_ && (kind_ == Kind::Video || kind_ == Kind::Audio)))
+            rows.push_back({tr("Length"), length_.isEmpty() ? QStringLiteral("…") : length_});
         const qsizetype cut = qMax(native.lastIndexOf(QLatin1Char('/')), native.lastIndexOf(QLatin1Char('\\')));
         if (cut >= 0)
             rows.push_back({tr("Location"), native.left(qMax<qsizetype>(cut, 1))});

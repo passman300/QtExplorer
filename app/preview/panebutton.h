@@ -9,9 +9,9 @@
 
 // A flat text button with the design's states. Header only, because the media plugin uses it
 // as well.
-class FlatButton : public QAbstractButton {
+class PaneButton : public QAbstractButton {
 public:
-    explicit FlatButton(const QString &text, QWidget *parent = nullptr) : QAbstractButton(parent)
+    explicit PaneButton(const QString &text, QWidget *parent = nullptr) : QAbstractButton(parent)
     {
         setText(text);
         setAttribute(Qt::WA_Hover);

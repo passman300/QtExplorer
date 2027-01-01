@@ -242,9 +242,9 @@ QString TreemapView::tileText(int index) const
     const Tile &tile = frame_->tiles[size_t(index)];
     const auto &node = frame_->data->nodes[tile.node];
     const QString name = tile.kind == Tile::Merged ? treemap::mergedText(tile) : fromUtf8(node.name);
-    QString text = tr("%1, %2", "name, size").arg(name, formatSize(tile.bytes));
+    QString text = tr("%1, %2", "name, size").arg(name, sizeText(tile.bytes));
     if (tile.kind != Tile::Merged && node.mtimeMs)
-        text += QStringLiteral(", ") + formatDate(node.mtimeMs);
+        text += QStringLiteral(", ") + dateText(node.mtimeMs);
     return text;
 }
 

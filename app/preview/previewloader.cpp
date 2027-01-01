@@ -15,6 +15,7 @@
 #include <QPluginLoader>
 #include <QTextDocument>
 #include <QThread>
+#include <QThreadPool>
 
 #include <atomic>
 #include <mutex>
@@ -22,6 +23,7 @@
 namespace {
 
 constexpr qint64 kTextBytes = 256 * 1024;
+constexpr int kTextLines = 50'000; // a text widget visits every line on the UI thread
 constexpr qint64 kAnimationBytes = 64 * 1024 * 1024;
 constexpr qint64 kPdfInMemory = 64 * 1024 * 1024;
 constexpr qint64 kSvgBytes = 32 * 1024 * 1024;
@@ -45,8 +47,17 @@ MediaPlugin *loadMediaPlugin()
     return g_plugin;
 }
 
-struct DeleteLater { // the document lives on the UI thread, whoever drops it last
-    void operator()(QTextDocument *d) const { d->deleteLater(); }
+// Taking a long document apart costs as much as building it, so a worker does that too.
+struct DeleteElsewhere {
+    void operator()(QTextDocument *d) const
+    {
+        if (d->thread() != QThread::currentThread()) {
+            d->deleteLater();
+            return;
+        }
+        d->moveToThread(nullptr);
+        QThreadPool::globalInstance()->start([d] { delete d; });
+    }
 };
 
 // Types whose bytes are text, but not text that anyone wants to read.
@@ -198,11 +209,20 @@ PreviewContent loadPreview(const PreviewRequest &request, const qtx::CancelToken
     if (!text)
         return done(Kind::Unsupported);
     // Building the document is the slow part of showing text, so it is finished here.
-    std::shared_ptr<QTextDocument> document(new QTextDocument, DeleteLater());
+    std::shared_ptr<QTextDocument> document(new QTextDocument, DeleteElsewhere());
     document->setUndoRedoEnabled(false);
     document->setDefaultFont(request.mono);
     document->setDocumentLayout(new QPlainTextDocumentLayout(document.get()));
-    document->setPlainText(breakLongLines(*text));
+    QString shown = breakLongLines(*text);
+    qsizetype end = -1;
+    for (int line = 0; line < kTextLines && (end = shown.indexOf(QLatin1Char('\n'), end + 1)) >= 0;)
+        ++line;
+    if (end >= 0 && end + 1 < shown.size()) {
+        shown.truncate(end);
+        out.textLines = kTextLines;
+    }
+    document->setDocumentMargin(12);
+    document->setPlainText(shown);
     document->moveToThread(QCoreApplication::instance()->thread());
     out.text = std::move(document);
     out.textTruncated = truncated;

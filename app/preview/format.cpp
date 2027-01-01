@@ -4,13 +4,14 @@
 #include <QDateTime>
 #include <QLocale>
 
-QString formatSize(quint64 bytes)
+QString sizeText(quint64 bytes)
 {
     const auto shown = qint64(qMin<quint64>(bytes, quint64(std::numeric_limits<qint64>::max())));
-    return QLocale().formattedDataSize(shown, 1, QLocale::DataSizeTraditionalFormat);
+    return QLocale().formattedDataSize(shown, 1, QLocale::DataSizeTraditionalFormat)
+        .replace(QLatin1String("kB"), QLatin1String("KB"));
 }
 
-QString formatDate(qint64 mtimeMs)
+QString dateText(qint64 mtimeMs)
 {
     if (!mtimeMs)
         return {};
@@ -24,7 +25,7 @@ QString formatDate(qint64 mtimeMs)
     return QLocale().toString(when.date(), QLocale::ShortFormat) + QLatin1Char(' ') + time;
 }
 
-QString formatLength(qint64 ms)
+QString lengthText(qint64 ms)
 {
     const qint64 s = qMax<qint64>(ms, 0) / 1000;
     const auto two = [](qint64 v) { return QStringLiteral("%1").arg(v, 2, 10, QLatin1Char('0')); };

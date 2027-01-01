@@ -1,6 +1,6 @@
 #include "treemap/legend.h"
 
-#include "preview/flatbutton.h"
+#include "preview/panebutton.h"
 
 #include <QHBoxLayout>
 #include <QLabel>
@@ -23,7 +23,7 @@ TreemapLegend::TreemapLegend(TreemapView *view) : QWidget(view), view_(view)
     row->addWidget(label);
     const std::array names{tr("Type"), tr("Size"), tr("Age"), tr("Depth")};
     for (size_t i = 0; i < names.size(); ++i) {
-        auto *button = new FlatButton(names[i], this);
+        auto *button = new PaneButton(names[i], this);
         button->setCheckable(true);
         button->setAutoExclusive(true);
         button->setAccessibleName(tr("Colour by %1").arg(names[i]));

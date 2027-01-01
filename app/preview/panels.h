@@ -10,7 +10,7 @@
 #include <QTimer>
 #include <QWidget>
 
-class FlatButton;
+class PaneButton;
 class QLabel;
 class QPlainTextEdit;
 class QSlider;
@@ -64,7 +64,7 @@ class TextPanel : public QWidget {
     Q_OBJECT
 public:
     explicit TextPanel(QWidget *parent);
-    void setDocument(std::shared_ptr<QTextDocument>, bool truncated);
+    void setDocument(std::shared_ptr<QTextDocument>, bool truncated, int lines);
     void clear();
     QPlainTextEdit *edit() const { return edit_; }
 
@@ -90,7 +90,7 @@ private:
     void updateTime();
     QLabel *info_, *icon_, *time_;
     QWidget *surface_;
-    FlatButton *play_;
+    PaneButton *play_;
     QSlider *seek_, *volume_;
     QString fallbackTitle_;
     qint64 position_ = 0, length_ = 0;
@@ -109,7 +109,7 @@ public:
 private:
     void sync();
     QLabel *page_;
-    FlatButton *previous_, *next_, *fitWidth_;
+    PaneButton *previous_, *next_, *fitWidth_;
     std::unique_ptr<PdfPages> pages_;
 };
 

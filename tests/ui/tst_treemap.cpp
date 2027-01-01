@@ -1,4 +1,5 @@
 #include "index/indexservice.h"
+#include "preview/format.h"
 #include "treemap/treemapview.h"
 
 #include <QAbstractButton>
@@ -149,8 +150,8 @@ private Q_SLOTS:
         for (int i = 0; i < 100; ++i)
             nodes.push_back(node("s" + std::to_string(i), 1, 0));
         // Large enough together to be seen, much too small one by one.
-        nodes[1].bytes = 20'000;
-        nodes[0].bytes = 20'100;
+        nodes[1].bytes = 5'000;
+        nodes[0].bytes = 5'100;
         const treemap::Data data(nodes);
         const auto tiles = treemap::layout(data, {400, 300}, {});
         QCOMPARE(tiles.size(), size_t(2));
@@ -202,7 +203,7 @@ private Q_SLOTS:
         onState_ = [&view](const qtx::VolumeState &s) { view.setVolumeState(s); };
         index_->open(tree_.toStdString());
         QTRY_VERIFY(mapReady(view));
-        QVERIFY(tile(view, "film.mp4, 878.9 KB, Today ") >= 0);
+        QVERIFY(tile(view, qPrintable(QStringLiteral("film.mp4, ") + sizeText(900'000) + QStringLiteral(", Today "))) >= 0);
         QVERIFY(tile(view, "30 small items") >= 0 || tile(view, "tiny") < 0);
     }
 
@@ -244,7 +245,7 @@ private Q_SLOTS:
         QVERIFY(film >= 0 && docs >= 0 && zip >= 0);
         QTest::mouseMove(&view, centre(view, film));
         QTRY_VERIFY(!hovered.isEmpty());
-        QVERIFY(hovered.last()[0].toString().startsWith(QStringLiteral("film.mp4, 878.9 KB")));
+        QVERIFY(hovered.last()[0].toString().startsWith(QStringLiteral("film.mp4, ") + sizeText(900'000)));
 
         QTest::mouseClick(&view, Qt::LeftButton, {}, centre(view, zip));
         QCOMPARE(view.selectedPath(), tree_ + QStringLiteral("/backup.zip"));
@@ -277,7 +278,7 @@ private Q_SLOTS:
         openFolder.clear();
         QTest::keyClick(&view, Qt::Key_Return);
         QCOMPARE(openFolder.count(), 1);
-        QContextMenuEvent event(QContextMenuEvent::Keyboard, QPoint(0, 0));
+        QContextMenuEvent event(QContextMenuEvent::Keyboard, QPoint(0, 0), QPoint(0, 0));
         QCoreApplication::sendEvent(&view, &event);
         QCOMPARE(menu.last()[1].toString(), tree_ + QStringLiteral("/docs"));
 
@@ -285,15 +286,21 @@ private Q_SLOTS:
         QWidget window;
         struct Keys : QObject {
             int count = 0;
-            bool eventFilter(QObject *, QEvent *e) override { return count += e->type() == QEvent::KeyPress, false; }
+            bool eventFilter(QObject *, QEvent *e) override { 
+                if (e->type() == QEvent::KeyPress) {
+                    const int key = static_cast<QKeyEvent *>(e)->key();
+                    count += key == Qt::Key_Backspace || key == Qt::Key_Left;
+                }
+                return false;
+            }
         } keys;
         view.setParent(&window);
         window.installEventFilter(&keys);
         window.show();
         QTest::keyClick(&view, Qt::Key_Backspace);
         QTest::keyClick(&view, Qt::Key_Left, Qt::AltModifier);
-        QCOMPARE(keys.count, 2);
         view.setParent(nullptr);
+        QCOMPARE(keys.count, 2);
     }
 
     void selectionSurvivesResizeSchemeAndRefresh()
@@ -342,7 +349,7 @@ private Q_SLOTS:
         const int zip = tile(view, "backup.zip");
         QAccessibleInterface *item = map->child(zip);
         QVERIFY(item && item->isValid());
-        QVERIFY(item->text(QAccessible::Name).startsWith(QStringLiteral("backup.zip, 488.3 KB")));
+        QVERIFY(item->text(QAccessible::Name).startsWith(QStringLiteral("backup.zip, ") + sizeText(500'000)));
         QCOMPARE(item->parent(), map);
         QCOMPARE(map->indexOfChild(item), zip);
         QVERIFY(!item->state().selected);

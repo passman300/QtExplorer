@@ -1,7 +1,7 @@
 #include "preview/panels.h"
 
 #include "images/typeicon.h"
-#include "preview/flatbutton.h"
+#include "preview/panebutton.h"
 #include "preview/format.h"
 
 #include <QFileInfo>
@@ -33,19 +33,48 @@ void setSmallText(QLabel *label)
     QObject::connect(&Theme::instance(), &Theme::changed, label, apply);
 }
 
-// Jumps to where it is clicked instead of a page closer.
+// Flat, and jumps to where it is clicked instead of a page closer.
 class ClickSlider : public QSlider {
 public:
-    explicit ClickSlider(QWidget *parent) : QSlider(Qt::Horizontal, parent) {}
+    explicit ClickSlider(QWidget *parent) : QSlider(Qt::Horizontal, parent)
+    {
+        setMinimumWidth(48);
+        connect(&Theme::instance(), &Theme::changed, this, [this] { update(); });
+    }
+    QSize sizeHint() const override { return {84, 24}; }
 
 protected:
+    static constexpr int kHandle = 12;
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        const int y = height() / 2, span = width() - kHandle;
+        const int x = QStyle::sliderPositionFromValue(minimum(), maximum(), sliderPosition(), span);
+        p.fillRect(kHandle / 2, y - 2, span, 4, tok(Tok::Line));
+        p.fillRect(kHandle / 2, y - 2, x, 4, tok(Tok::Accent));
+        if (maximum() == minimum())
+            return; // nothing to move through yet
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(hasFocus() ? QPen(tok(Tok::Focus), 2) : QPen(Qt::NoPen));
+        p.setBrush(tok(hasFocus() ? Tok::Surface : Tok::Accent));
+        p.drawEllipse(QRectF(x + 1, y - kHandle / 2 + 1, kHandle - 2, kHandle - 2));
+    }
     void mousePressEvent(QMouseEvent *event) override
     {
-        if (event->button() == Qt::LeftButton && maximum() > minimum())
-            setSliderPosition(QStyle::sliderValueFromPosition(minimum(), maximum(), int(event->position().x()) - 6,
-                                                              qMax(1, width() - 12)));
-        QSlider::mousePressEvent(event);
+        if (event->button() != Qt::LeftButton || maximum() == minimum())
+            return;
+        setSliderDown(true);
+        mouseMoveEvent(event);
     }
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (!isSliderDown())
+            return;
+        setSliderPosition(QStyle::sliderValueFromPosition(minimum(), maximum(), int(event->position().x()) - kHandle / 2,
+                                                          qMax(1, width() - kHandle)));
+        triggerAction(SliderMove);
+    }
+    void mouseReleaseEvent(QMouseEvent *) override { setSliderDown(false); }
 };
 
 } // namespace
@@ -186,13 +215,14 @@ TextPanel::TextPanel(QWidget *parent) : QWidget(parent)
     edit_->setDocument(empty_.get());
 }
 
-void TextPanel::setDocument(std::shared_ptr<QTextDocument> document, bool truncated)
+void TextPanel::setDocument(std::shared_ptr<QTextDocument> document, bool truncated, int lines)
 {
     edit_->setDocument(document.get());
     edit_->setFont(document->defaultFont());
     edit_->setTabStopDistance(4 * QFontMetricsF(document->defaultFont()).horizontalAdvance(QLatin1Char(' ')));
     document_ = std::move(document);
-    footer_->setVisible(truncated);
+    footer_->setText(lines ? tr("Showing the first %L1 lines").arg(lines) : tr("Showing the first 256 KB"));
+    footer_->setVisible(truncated || lines);
 }
 
 void TextPanel::clear()
@@ -224,7 +254,7 @@ PlayerPanel::PlayerPanel(MediaPlugin &plugin, QWidget *parent) : QWidget(parent)
     info_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     info_->setContentsMargins(12, 8, 12, 8);
 
-    play_ = new FlatButton(tr("Play"), this);
+    play_ = new PaneButton(tr("Play"), this);
     play_->setFixedWidth(QFontMetrics(Theme::instance().font(TextStyle::Small))
                              .horizontalAdvance(tr("Pause")) + 20);
     seek_ = new ClickSlider(this);
@@ -314,16 +344,16 @@ void PlayerPanel::togglePlay()
 
 void PlayerPanel::updateTime()
 {
-    time_->setText(formatLength(position_) + QStringLiteral(" / ") + formatLength(length_));
+    time_->setText(lengthText(position_) + QStringLiteral(" / ") + lengthText(length_));
 }
 
 // ---- PdfPanel ----------------------------------------------------------------
 
 PdfPanel::PdfPanel(MediaPlugin &plugin, QWidget *parent) : QWidget(parent), pages_(plugin.createPages(this))
 {
-    previous_ = new FlatButton(tr("Previous"), this);
-    next_ = new FlatButton(tr("Next"), this);
-    fitWidth_ = new FlatButton(tr("Fit width"), this);
+    previous_ = new PaneButton(tr("Previous"), this);
+    next_ = new PaneButton(tr("Next"), this);
+    fitWidth_ = new PaneButton(tr("Fit width"), this);
     fitWidth_->setCheckable(true);
     fitWidth_->setChecked(true);
     page_ = new QLabel(this);
@@ -392,10 +422,10 @@ void DetailsText::setDetails(const QString &name, const QVector<std::pair<QStrin
 void DetailsText::render()
 {
     setFont(Theme::instance().font(TextStyle::Body));
-    QString html = QStringLiteral("<p style='font-size:16px;font-weight:600;color:%1;margin:0 0 8px 0'>%2</p>")
+    QString html = QStringLiteral("<p style='font-size:16px;font-weight:600;color:%1;margin:0'>%2</p>")
                        .arg(tok(Tok::Text).name(), name_.toHtmlEscaped());
     if (!rows_.isEmpty()) {
-        html += QStringLiteral("<table cellspacing=0 cellpadding=0 width='100%'>");
+        html += QStringLiteral("<table cellspacing=0 cellpadding=0 width='100%' style='margin-top:8px'>");
         for (const auto &[label, value] : rows_)
             html += QStringLiteral("<tr><td width=88 style='font-size:12px;color:%1;padding-bottom:4px'>%2</td>"
                                    "<td style='color:%3;padding-bottom:4px'>%4</td></tr>")
