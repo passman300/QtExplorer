@@ -1,0 +1,207 @@
+#include "shell/folderpage.h"
+
+#include "view/format.h"
+
+#include <QApplication>
+#include <QLabel>
+#include <QScrollBar>
+#include <QStackedLayout>
+#include <QVBoxLayout>
+
+using namespace Qt::StringLiterals;
+
+namespace {
+constexpr int kRevealMs = 5000; // afterwards a change is no longer the answer to the request
+}
+
+FolderPage::FolderPage(AppContext &ctx, const qtx::ViewSpec &spec, std::shared_ptr<const FileHooks> hooks, QWidget *parent)
+    : QWidget(parent), controller_(new TabController(ctx, spec, this)), view_(new FileView(this)), state_(new StatePanel(this)),
+      strip_(new QLabel(this)), stack_(new QStackedLayout)
+{
+    auto *column = new QVBoxLayout(this);
+    column->setContentsMargins(0, 0, 0, 0);
+    column->setSpacing(0);
+    strip_->setFixedHeight(28);
+    strip_->setContentsMargins(12, 0, 12, 0);
+    strip_->setAutoFillBackground(true);
+    strip_->hide();
+    column->addWidget(strip_);
+    column->addLayout(stack_, 1);
+    stack_->addWidget(view_);
+    stack_->addWidget(state_);
+    view_->setHooks(std::move(hooks));
+    setFocusProxy(view_);
+
+    connect(controller_, &TabController::started, this, [this] {
+        // What is shown still belongs to the old place.
+        const int current = view_->current();
+        if (view_->snapshot().view && !showsState())
+            controller_->rememberPlace(current >= 0 && view_->isSelected(current) ? view_->nameAt(current) : QString(), view_->verticalScrollBar()->value());
+        revealName_.clear();
+        openClock_.start();
+        opening_ = true;
+        complete_ = false;
+        Q_EMIT titleChanged();
+    });
+    connect(controller_, &TabController::published, this, &FolderPage::publish);
+    connect(controller_, &TabController::failed, this, &FolderPage::fail);
+    connect(controller_, &TabController::finished, this, [this](const qtx::Status &status) {
+        complete_ = true;
+        strip_->setVisible(!status);
+        if (!status) {
+            QPalette p = strip_->palette();
+            p.setColor(QPalette::Window, tok(Tok::WarnBg));
+            p.setColor(QPalette::WindowText, tok(Tok::Warn));
+            strip_->setPalette(p);
+            strip_->setText(u"Some items couldn't be read."_s);
+        }
+        updateState();
+        if (opening_ && (showsState() || !view_->isVisible())) {
+            opening_ = false;
+            if (isVisible())
+                Q_EMIT opened(double(openClock_.nsecsElapsed()) / 1e6);
+        } else if (opening_) {
+            view_->viewport()->update();
+        }
+    });
+    connect(view_, &FileView::folderPainted, this, [this] {
+        if (opening_ && complete_) {
+            opening_ = false;
+            Q_EMIT opened(double(openClock_.nsecsElapsed()) / 1e6);
+        }
+    });
+    connect(state_, &StatePanel::contextMenuRequested, this, &FolderPage::backgroundMenuRequested);
+}
+
+void FolderPage::resizeEvent(QResizeEvent *) { strip_->raise(); }
+bool FolderPage::showsState() const { return stack_->currentWidget() == state_; }
+QWidget *FolderPage::focusTarget() const { return showsState() ? static_cast<QWidget *>(state_) : view_; }
+
+void FolderPage::showWidget(QWidget *w)
+{
+    if (stack_->currentWidget() == w)
+        return;
+    const bool focused = stack_->currentWidget()->isAncestorOf(QApplication::focusWidget()) || stack_->currentWidget()->hasFocus();
+    w->show(); // a hidden widget cannot take the focus
+    stack_->setCurrentWidget(w);
+    setFocusProxy(w);
+    if (focused)
+        w->setFocus(Qt::OtherFocusReason);
+}
+
+QString FolderPage::title() const
+{
+    return fileNameOf(path());
+}
+
+void FolderPage::activate()
+{
+    if (isPending())
+        controller_->navigate(std::exchange(later_, QString()));
+}
+
+void FolderPage::setMeasuring(bool on) { view_->setMeasuring(on); }
+
+void FolderPage::publish(const FolderSnapshot &snapshot, bool newFolder, const TabController::Place &place)
+{
+    view_->showFolder(snapshot, newFolder);
+    if (newFolder) {
+        complete_ = false;
+        strip_->hide();
+        if (!place.current.isEmpty()) {
+            if (const int index = view_->indexOfName(place.current); index >= 0)
+                view_->setCurrent(index);
+            else
+                reveal(place.current, false); // it is in a part that is not read yet
+        } else if (view_->count() > 0) {
+            view_->setCurrent(0, Qt::ControlModifier); // current, not selected
+        }
+        if (place.scroll > 0)
+            view_->verticalScrollBar()->setValue(place.scroll);
+    }
+    tryReveal();
+    updateState();
+    Q_EMIT shown();
+}
+
+void FolderPage::updateState()
+{
+    const FolderSnapshot &s = view_->snapshot();
+    if (!s.view)
+        return; // a failure set the message already
+    const auto setSpec = [this](auto change) {
+        qtx::ViewSpec spec = controller_->spec();
+        change(spec);
+        controller_->setSpec(spec);
+    };
+    if (!s.view->rows.empty() || !s.view->listing->complete) {
+        showWidget(view_);
+        return;
+    }
+    StatePanel::Content content;
+    if (s.view->listing->entries.empty()) {
+        content = {u"This folder is empty"_s, u"Drop files here or press Ctrl+Shift+N to make a folder."_s, {}};
+        if (!view_->acceptDrops()) // file operations are not there, so do not promise them
+            content.body.clear();
+    } else if (!s.view->spec.filter.empty()) {
+        content = {u"Nothing here matches \"%1\""_s.arg(toQString(s.view->spec.filter)), {},
+                   {{u"Clear filter"_s, [this] { Q_EMIT filterCleared(); }}}};
+    } else {
+        content = {u"Only hidden items here"_s, {}, {{u"Show hidden items"_s, [setSpec] { setSpec([](qtx::ViewSpec &spec) { spec.showHidden = true; }); }}}};
+    }
+    if (!showsState() || state_->content().title != content.title || state_->content().body != content.body)
+        state_->setContent(content);
+    showWidget(state_);
+}
+
+void FolderPage::fail(const QString &path, const qtx::Status &status)
+{
+    opening_ = false;
+    view_->clear();
+    strip_->hide();
+    StatePanel::Content content{states::titleFor(path, status), states::bodyFor(status), {}};
+    const StatePanel::Action back{u"Go back"_s, [this] { controller_->back(); }}, again{u"Try again"_s, [this] { controller_->refresh(); }};
+    switch (status.err) {
+    case qtx::Err::AccessDenied:
+        if (controller_->canGoBack())
+            content.actions.append(back);
+        content.actions.append(again);
+        break;
+    case qtx::Err::NotFound:
+        if (controller_->canGoUp())
+            content.actions = {{u"Go to nearest folder"_s, [this] { controller_->goToNearest(); }}};
+        break;
+    case qtx::Err::Offline:
+        content.actions.append(again);
+        if (controller_->canGoBack())
+            content.actions.append(back);
+        break;
+    default: content.actions.append(again);
+    }
+    state_->setContent(content);
+    showWidget(state_);
+    Q_EMIT shown();
+}
+
+void FolderPage::reveal(const QString &name, bool rename)
+{
+    revealName_ = name;
+    revealRename_ = rename;
+    revealClock_.start();
+    tryReveal();
+}
+
+void FolderPage::tryReveal()
+{
+    if (revealName_.isEmpty())
+        return;
+    if (revealClock_.elapsed() > kRevealMs)
+        return revealName_.clear();
+    const int index = view_->indexOfName(revealName_);
+    if (index < 0)
+        return;
+    revealName_.clear();
+    view_->setCurrent(index);
+    if (revealRename_)
+        view_->beginRename(index);
+}

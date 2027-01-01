@@ -1,5 +1,6 @@
 #include "dataset.h"
 #include "engine_cases.h"
+#include "ui_cases.h"
 
 #include "core/os.h"
 #include "core/utf.h"
@@ -24,6 +25,8 @@ constexpr char kUsage[] =
     "  search       names in a synthetic index\n"
     "  apply        1024 changes to a synthetic index\n"
     "  cache        save and load a synthetic index, and its memory\n"
+    "  paint [DIR]  frames while scrolling details and grid (needs qtx_uibench)\n"
+    "  start [DIR]  process start to first painted folder (needs qtx_uibench)\n"
     "  all          everything above\n"
     "  make DIR     only create files: --files N, --folders N (0 = flat)\n"
     "options: --files N  --folders N  --runs N  --scale X (times the budget)  --json\n"
@@ -36,7 +39,8 @@ struct Case {
 };
 constexpr Case kCases[] = {{"list", bench::listCase},     {"sort", bench::sortCase},
                            {"scan", bench::scanCase},     {"search", bench::searchCase},
-                           {"apply", bench::applyCase},   {"cache", bench::cacheCase}};
+                           {"apply", bench::applyCase},   {"cache", bench::cacheCase},
+                           {"paint", bench::paintCase},   {"start", bench::startCase}};
 
 std::vector<std::string> arguments(int argc, char **argv)
 {
