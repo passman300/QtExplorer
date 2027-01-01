@@ -303,12 +303,14 @@ private Q_SLOTS:
             QApplication::sendEvent(view.viewport(), &enter);
             QDropEvent e(at, Qt::CopyAction | Qt::MoveAction, &mime, Qt::LeftButton, modifiers);
             QApplication::sendEvent(view.viewport(), &e);
+            return e.dropAction();
         };
-        drop(view.viewRect(0).center(), {});
+        // The move comes later and is ours: told of a plain move, the source deletes its files now.
+        QCOMPARE(drop(view.viewRect(0).center(), {}), Qt::TargetMoveAction);
         QCOMPARE(spy.count(), 1);
         QCOMPARE(spy[0][1].value<Qt::DropAction>(), Qt::MoveAction);
         QCOMPARE(spy[0][2].toString(), QDir::toNativeSeparators(u"/folder/into"_s));
-        drop({300, 200}, Qt::ControlModifier);
+        QCOMPARE(drop({300, 200}, Qt::ControlModifier), Qt::CopyAction);
         QCOMPARE(spy[1][1].value<Qt::DropAction>(), Qt::CopyAction);
         QCOMPARE(spy[1][2].toString(), QDir::toNativeSeparators(u"/folder"_s));
         // Into itself, and to where it already is.

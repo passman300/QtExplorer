@@ -219,6 +219,22 @@ private Q_SLOTS:
         QVERIFY(settled());
     }
 
+    void dropOnTheSidebar()
+    {
+        window().context().refreshDrives();
+        Sidebar &bar = window().sidebar();
+        QTRY_VERIFY(bar.rowOf(shell_->root) >= 0);
+        std::unique_ptr<QMimeData> mime(all().ops().mimeFor({at(u"docs/report.txt"_s)}));
+        const QPoint to = bar.viewRect(bar.rowOf(shell_->root)).center();
+        QDragEnterEvent enter(to, Qt::CopyAction | Qt::MoveAction, mime.get(), Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(bar.viewport(), &enter);
+        QDropEvent drop(QPointF(to), Qt::CopyAction | Qt::MoveAction, mime.get(), Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(bar.viewport(), &drop);
+        QCOMPARE(drop.dropAction(), Qt::TargetMoveAction); // the source must not delete the file
+        QTRY_VERIFY(has(u"report.txt"_s) && !has(u"docs/report.txt"_s));
+        QVERIFY(settled());
+    }
+
     void previewFollowsTheSelection()
     {
         window().commands().run(cmd::Preview);

@@ -533,7 +533,10 @@ void Sidebar::dropEvent(QDropEvent *e)
     if (target < 0 || !e->isAccepted())
         return;
     if (rows_[size_t(target)].kind != Kind::Heading) {
-        Q_EMIT dropRequested(e->mimeData(), e->dropAction(), pathAt(target));
+        const Qt::DropAction action = e->dropAction();
+        if (action == Qt::MoveAction)
+            e->setDropAction(Qt::TargetMoveAction); // the source must not delete what moves later
+        Q_EMIT dropRequested(e->mimeData(), action, pathAt(target));
         return;
     }
     QStringList paths;

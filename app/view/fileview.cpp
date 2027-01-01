@@ -754,7 +754,8 @@ void FileView::dropEvent(QDropEvent *e)
     endDrag();
     if (action == Qt::IgnoreAction)
         return e->ignore();
-    e->setDropAction(action);
+    // The files move later, on a worker. After a plain move the source would delete them now.
+    e->setDropAction(action == Qt::MoveAction ? Qt::TargetMoveAction : action);
     e->accept();
     Q_EMIT dropRequested(e->mimeData(), action, dest);
 }
