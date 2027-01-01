@@ -2,11 +2,13 @@
 
 #include "core/hash.h"
 #include "core/os.h"
-#include "index/volumeindex.h"
+#include "index/volumeindex_p.h"
 #include "index/walk.h"
+#include "ipc/mftclient.h"
 #include "listing/dirview.h"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
@@ -14,12 +16,14 @@
 #include <queue>
 #include <set>
 #include <thread>
+#include <tuple>
 
 namespace qtx {
 
 namespace {
 
-// A thread that runs its tasks in order. Stopping drops what has not started.
+// A thread that runs its tasks in order. Stopping drops what has not started, except for
+// one last task.
 class SerialThread {
 public:
     void push(Task task)
@@ -45,15 +49,21 @@ public:
             task = nullptr;
             lock.lock();
         }
+        const Task last = std::move(last_);
+        lock.unlock();
+        if (last)
+            last();
+        lock.lock();
         exited_ = true;
         wake_.notify_all();
     }
 
-    void stop()
+    void stop(Task last = {})
     {
         std::deque<Task> dropped;
         const std::lock_guard lock(mutex_);
         stop_ = true;
+        last_ = std::move(last);
         dropped.swap(tasks_);
         wake_.notify_all();
     }
@@ -68,6 +78,7 @@ private:
     std::mutex mutex_;
     std::condition_variable wake_;
     std::deque<Task> tasks_;
+    Task last_;
     bool stop_ = false, exited_ = false;
 };
 
@@ -84,22 +95,30 @@ struct IndexService::Impl : std::enable_shared_from_this<Impl> {
         std::string root;
         IndexPtr index;
         VolumeState state;
+        bool fresh = false; // read completely in this session
+        bool dirty = false; // has changed since it was saved
         bool walking = false;
-        // Folders observed while a walk runs. It may have read them before or after
-        // that, so they are simply read once more when it is done.
+        CancelToken walk, fast; // replaced under `mutex`
+        // The fast scan counts entries, so a walk beside it does not report its own.
+        std::shared_ptr<std::atomic<bool>> fastCounts = std::make_shared<std::atomic<bool>>(false);
+        // Folders observed while the volume is read. That may have got to them before or
+        // after, so they are simply read once more when it is done.
         std::set<std::string> during;
+
+        bool reading() const { return walking || state.fastScanning; }
     };
 
     Jobs &jobs;
     const std::string cacheDir;
     const std::function<void(const VolumeState &)> changed;
     const CancelToken life;
+    const std::shared_ptr<HelperLauncher> launcher; // may be null
 
-    // `writer` is the only thread that changes an index or a Volume. `scanner` walks,
-    // one volume at a time. They are detached if the OS never returns from a call, so
+    // `writer` is the only thread that changes an index or a Volume. `scanner` walks and
+    // `fastScanner` waits for the helper, each for one volume at a time. They are detached if the OS never returns from a call, so
     // they hold Impl alive by themselves.
-    SerialThread writer, scanner;
-    std::thread writerThread, scannerThread;
+    SerialThread writer, scanner, fastScanner;
+    std::thread writerThread, scannerThread, fastThread;
 
     std::mutex mutex; // guards `volumes` itself and Volume::index for other threads
     std::vector<std::unique_ptr<Volume>> volumes;
@@ -108,8 +127,9 @@ struct IndexService::Impl : std::enable_shared_from_this<Impl> {
     std::deque<std::string> crawlQueue;
     unsigned crawling = 0;
 
-    Impl(Jobs &j, std::string dir, std::function<void(const VolumeState &)> cb)
-        : jobs(j), cacheDir(std::move(dir)), changed(std::move(cb))
+    Impl(Jobs &j, std::string dir, std::function<void(const VolumeState &)> cb,
+         std::shared_ptr<HelperLauncher> l)
+        : jobs(j), cacheDir(std::move(dir)), changed(std::move(cb)), launcher(std::move(l))
     {
     }
 
@@ -131,6 +151,26 @@ struct IndexService::Impl : std::enable_shared_from_this<Impl> {
     {
         const std::lock_guard lock(mutex);
         v.index = std::move(index);
+    }
+
+    // A token that ends with the service, too.
+    CancelToken renew(CancelToken Volume::*token, Volume &v)
+    {
+        const std::lock_guard lock(mutex);
+        v.*token = CancelToken();
+        if (life.cancelled())
+            (v.*token).cancel();
+        return v.*token;
+    }
+
+    void cancelAll()
+    {
+        life.cancel();
+        const std::lock_guard lock(mutex);
+        for (const auto &v : volumes) {
+            v->walk.cancel();
+            v->fast.cancel();
+        }
     }
 
     // The innermost opened volume that holds `path`.
@@ -162,7 +202,7 @@ struct IndexService::Impl : std::enable_shared_from_this<Impl> {
 
     // ------------------------------------------------------------ writer thread
 
-    void open(const std::string &root, bool again)
+    Volume &open(const std::string &root, bool again)
     {
         Volume *v = nullptr;
         for (const auto &known : volumes) {
@@ -177,10 +217,13 @@ struct IndexService::Impl : std::enable_shared_from_this<Impl> {
             v->root = root;
             v->state.root = root;
         }
-        if (isNew)
+        if (isNew) {
+            v->state.canUseMft = launcher && launcher->driveLetter(root) != 0;
             loadCache(*v);
+        }
         if ((isNew || again) && !v->walking)
             startWalk(*v);
+        return *v;
     }
 
     void loadCache(Volume &v)
@@ -198,11 +241,49 @@ struct IndexService::Impl : std::enable_shared_from_this<Impl> {
             || index->checkpoint().volumeSerial != volumeInfo(v.root).serial)
             return;
         v.state.phase = VolumeState::Cached;
-        v.state.source = VolumeState::Walk;
-        v.state.entries = VolumeIndex::Reader(*index).liveCount();
-        v.state.asOfMs = index->checkpoint().takenMs;
+        describe(v, *index);
         publish(v, std::move(index));
         report(v.state);
+    }
+
+    static void describe(Volume &v, const VolumeIndex &index)
+    {
+        const VolumeIndex::Reader reader(index);
+        // Only the MFT scan knows real file ids.
+        v.state.source = IndexAccess::impl(reader).realIds ? VolumeState::Mft : VolumeState::Walk;
+        v.state.entries = reader.liveCount();
+        v.state.asOfMs = IndexAccess::impl(reader).checkpoint.takenMs;
+    }
+
+    // After something has ended: what the volume is now.
+    void settle(Volume &v)
+    {
+        if (v.index)
+            describe(v, *v.index);
+        else
+            v.state.entries = 0;
+        v.state.phase = v.reading() ? VolumeState::Scanning
+            : v.fresh && v.state.status ? VolumeState::Ready
+                                        : VolumeState::Failed;
+        report(v.state);
+    }
+
+    void save(Volume &v)
+    {
+        v.dirty = false;
+        if (makeDirs(cacheDir))
+            v.index->save(cacheFile(v.root)); // without a cache the next start only takes longer
+    }
+
+    // Folders that changed while the volume was read have to be read again.
+    void adopt(Volume &v, IndexPtr index)
+    {
+        publish(v, std::move(index));
+        v.fresh = true;
+        crawlQueue.insert(crawlQueue.end(), v.during.begin(), v.during.end());
+        if (!v.reading())
+            v.during.clear(); // otherwise whatever comes next needs them again
+        crawlMore();
     }
 
     void startWalk(Volume &v)
@@ -211,48 +292,90 @@ struct IndexService::Impl : std::enable_shared_from_this<Impl> {
         v.state.phase = VolumeState::Scanning;
         v.state.status = {};
         report(v.state);
-        scanner.push([this, vol = &v, root = v.root, state = v.state] {
+        const CancelToken token = renew(&Volume::walk, v);
+        scanner.push([this, vol = &v, root = v.root, token, silent = v.fastCounts] {
             auto nextReport = std::chrono::steady_clock::now();
             std::mutex reportMutex;
             const WalkResult walked =
-                walkTree(root, {.background = true}, life, [&](uint64_t entries) {
+                walkTree(root, {.background = true}, token, [&](uint64_t entries) {
                     const std::lock_guard lock(reportMutex);
                     const auto now = std::chrono::steady_clock::now();
                     if (now < nextReport)
                         return;
                     nextReport = now + std::chrono::milliseconds(200);
-                    VolumeState progress = state;
-                    progress.entries = entries;
-                    report(progress);
+                    if (!*silent)
+                        writer.push([this, vol, token, entries] { progress(*vol, token, entries); });
                 });
-            writer.push([this, vol, walked] { finishWalk(*vol, walked); });
+            writer.push([this, vol, token, walked] { finishWalk(*vol, token, walked); });
         });
     }
 
-    void finishWalk(Volume &v, const WalkResult &walked)
+    void progress(Volume &v, const CancelToken &token, uint64_t entries)
     {
+        if (token.cancelled() || !v.reading())
+            return;
+        VolumeState now = v.state;
+        now.entries = entries;
+        report(now);
+    }
+
+    void finishWalk(Volume &v, const CancelToken &token, const WalkResult &walked)
+    {
+        if (token.cancelled())
+            return; // a fast scan made it superfluous, and perhaps another walk runs by now
         v.walking = false;
-        v.state.unreadable = walked.unreadable;
         v.state.status = walked.status;
-        std::set<std::string> during;
-        during.swap(v.during);
-        if (!walked.index) {
-            v.state.phase = VolumeState::Failed;
-            if (v.index)
-                v.state.entries = VolumeIndex::Reader(*v.index).liveCount();
+        v.state.unreadable = walked.unreadable;
+        if (walked.index)
+            adopt(v, walked.index);
+        else if (!v.reading())
+            v.during.clear();
+        settle(v);
+        if (walked.index)
+            save(v);
+    }
+
+    void fastScan(const std::string &root)
+    {
+        Volume &v = open(root, false);
+        if (v.state.fastScanning)
+            return;
+        if (!v.state.canUseMft) {
+            v.state.fastStatus = {Err::Unsupported, 0};
             report(v.state);
             return;
         }
-        publish(v, walked.index);
-        crawlQueue.insert(crawlQueue.end(), during.begin(), during.end());
-        crawlMore();
-        v.state.phase = VolumeState::Ready;
-        v.state.source = VolumeState::Walk;
-        v.state.asOfMs = v.index->checkpoint().takenMs;
-        v.state.entries = VolumeIndex::Reader(*v.index).liveCount();
+        v.state.fastScanning = true;
+        v.state.fastStatus = {};
+        v.state.phase = VolumeState::Scanning;
         report(v.state);
-        if (makeDirs(cacheDir))
-            v.index->save(cacheFile(v.root)); // without a cache the next start only takes longer
+        const CancelToken token = renew(&Volume::fast, v);
+        fastScanner.push([this, vol = &v, root = v.root, token, counts = v.fastCounts] {
+            const MftScanResult scanned = scanWithHelper(*launcher, {.root = root}, token, [&](uint64_t entries) {
+                *counts = true;
+                writer.push([this, vol, token, entries] { progress(*vol, token, entries); });
+            });
+            *counts = false;
+            writer.push([this, vol, scanned] { finishFastScan(*vol, scanned); });
+        });
+    }
+
+    void finishFastScan(Volume &v, const MftScanResult &scanned)
+    {
+        v.state.fastScanning = false;
+        v.state.fastStatus = scanned.status;
+        if (scanned.index) {
+            v.walk.cancel();
+            v.walking = false;
+            v.state.status = {};
+            v.state.unreadable = 0;
+            adopt(v, scanned.index);
+        } else if (!v.reading()) {
+            v.during.clear();
+        }
+        settle(v);
+        if (scanned.index)
+            save(v);
     }
 
     void observe(const ListingPtr &listing)
@@ -260,7 +383,7 @@ struct IndexService::Impl : std::enable_shared_from_this<Impl> {
         Volume *v = volumeFor(listing->path);
         if (!v || !listing->complete)
             return;
-        if (v->walking) {
+        if (v->reading()) {
             constexpr size_t kRemembered = 256;
             if (v->during.size() < kRemembered)
                 v->during.insert(listing->path);
@@ -271,6 +394,12 @@ struct IndexService::Impl : std::enable_shared_from_this<Impl> {
 
     void reconcile(Volume &v, const DirListing &listing)
     {
+        // Cheap signs of a change. One that only touches dates is not worth a save.
+        const auto marks = [&v] {
+            const VolumeIndex::Reader reader(*v.index);
+            return std::tuple(reader.count(), reader.liveCount(), reader.size(reader.root()));
+        };
+        const auto before = marks();
         std::vector<std::string> newDirs;
         auto applied = v.index->reconcile(listing, &newDirs);
         if (applied == VolumeIndex::Apply::NeedsCompaction) {
@@ -290,9 +419,21 @@ struct IndexService::Impl : std::enable_shared_from_this<Impl> {
                     newDirs.push_back(path);
             }
         }
+        v.dirty = v.dirty || marks() != before;
         for (std::string &path : newDirs)
             crawlQueue.push_back(std::move(path));
         crawlMore();
+    }
+
+    // The last thing the writer does. The app waits for it, so large indexes are left
+    // out: they are read again after the next start anyway.
+    void saveChanges()
+    {
+        constexpr size_t kCheapBytes = 256u << 20;
+        for (const auto &v : volumes) {
+            if (v->index && v->dirty && v->index->memoryBytes() <= kCheapBytes)
+                save(*v);
+        }
     }
 
     // Reads new folders with two jobs at most, so that the user's own listings come first.
@@ -320,18 +461,22 @@ struct IndexService::Impl : std::enable_shared_from_this<Impl> {
 };
 
 IndexService::IndexService(Jobs &jobs, std::string cacheDir,
-                           std::function<void(const VolumeState &)> changed)
-    : d_(std::make_shared<Impl>(jobs, normalizePath(cacheDir), std::move(changed)))
+                           std::function<void(const VolumeState &)> changed,
+                           std::shared_ptr<HelperLauncher> launcher)
+    : d_(std::make_shared<Impl>(jobs, normalizePath(cacheDir), std::move(changed),
+                                launcher ? std::move(launcher) : makeHelperLauncher()))
 {
     d_->writerThread = std::thread([d = d_] { d->writer.run(); });
     d_->scannerThread = std::thread([d = d_] { d->scanner.run(); });
+    d_->fastThread = std::thread([d = d_] { d->fastScanner.run(); });
 }
 
 IndexService::~IndexService()
 {
-    d_->life.cancel();
+    d_->cancelAll();
     d_->scanner.stop();
-    d_->writer.stop();
+    d_->fastScanner.stop();
+    d_->writer.stop([d = d_.get()] { d->saveChanges(); });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     const auto end = [&](SerialThread &serial, std::thread &thread) {
         if (!thread.joinable())
@@ -342,6 +487,7 @@ IndexService::~IndexService()
             thread.detach();
     };
     end(d_->scanner, d_->scannerThread);
+    end(d_->fastScanner, d_->fastThread);
     end(d_->writer, d_->writerThread);
 }
 
@@ -355,9 +501,16 @@ void IndexService::rescan(std::string root)
     d_->writer.push([d = d_.get(), root = normalizePath(root)] { d->open(root, true); });
 }
 
+void IndexService::fastScan(std::string root)
+{
+    d_->writer.push([d = d_.get(), root = normalizePath(root)] { d->fastScan(root); });
+}
+
 void IndexService::clearCache()
 {
     d_->writer.push([d = d_.get()] {
+        for (const auto &v : d->volumes)
+            v->dirty = false;
         ListingPtr files;
         listDirectory(d->cacheDir, d->life, [&](ListEvent e) { files = std::move(e.listing); });
         for (uint32_t row = 0; files && row < files->entries.size(); ++row) {
@@ -454,7 +607,8 @@ CancelToken IndexService::treemap(std::string folder, uint32_t maxNodes,
                     open.pop();
                     const auto position = static_cast<uint32_t>(nodes->size());
                     nodes->push_back({std::string(reader.name(at.id)), at.bytes,
-                                      static_cast<uint16_t>(reader.attrs(at.id) & ~kLinkAlias), at.parent});
+                                      static_cast<uint16_t>(reader.attrs(at.id) & ~kLinkAlias), at.parent,
+                                      reader.mtimeMs(at.id)});
                     for (EntryId c = reader.firstChild(at.id); c != kNoEntry; c = reader.nextSibling(c)) {
                         if (reader.size(c) && !(reader.attrs(c) & kLinkAlias))
                             open.push({reader.size(c), c, position});
