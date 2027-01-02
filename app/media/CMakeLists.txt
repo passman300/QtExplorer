@@ -1,0 +1,35 @@
+# The media plugin. Without Qt Multimedia or Qt PDF it is built with what there is, and
+# without either it is not built; the preview then says so.
+find_package(Qt6 6.4 QUIET OPTIONAL_COMPONENTS Multimedia MultimediaWidgets)
+find_package(Qt6 6.4 QUIET OPTIONAL_COMPONENTS Pdf PdfWidgets)
+option(QTX_MEDIA "Build video and audio preview when Qt Multimedia is installed" ON)
+option(QTX_PDF "Build PDF preview when Qt PDF is installed" ON)
+
+set(media_player OFF)
+set(media_pdf OFF)
+if(QTX_MEDIA AND TARGET Qt6::Multimedia AND TARGET Qt6::MultimediaWidgets)
+    set(media_player ON)
+endif()
+if(QTX_PDF AND TARGET Qt6::Pdf AND TARGET Qt6::PdfWidgets)
+    set(media_pdf ON)
+endif()
+message(STATUS "Preview: video and audio ${media_player}, PDF ${media_pdf}")
+if(NOT media_player AND NOT media_pdf)
+    return()
+endif()
+
+add_library(qtxmedia MODULE mediaplugin.cpp mediaplugin.h)
+set_target_properties(qtxmedia PROPERTIES AUTOMOC ON CXX_VISIBILITY_PRESET hidden
+    LIBRARY_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:QtExplorer>) # where the program looks for it
+target_compile_definitions(qtxmedia PRIVATE QT_PLUGIN QT_NO_KEYWORDS QT_NO_CAST_FROM_ASCII QT_NO_CAST_TO_ASCII)
+target_link_libraries(qtxmedia PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+if(media_player)
+    target_sources(qtxmedia PRIVATE player.cpp)
+    target_compile_definitions(qtxmedia PRIVATE QTX_HAVE_PLAYER)
+    target_link_libraries(qtxmedia PRIVATE Qt6::Multimedia Qt6::MultimediaWidgets)
+endif()
+if(media_pdf)
+    target_sources(qtxmedia PRIVATE pdf.cpp)
+    target_compile_definitions(qtxmedia PRIVATE QTX_HAVE_PDF)
+    target_link_libraries(qtxmedia PRIVATE Qt6::Pdf Qt6::PdfWidgets)
+endif()
