@@ -55,18 +55,18 @@ build/bench/qtx_bench list D:\Photos
 build/bench/qtx_bench mft C:\        (Windows only; asks for permission)
 ```
 
-Beside other programs, timed from outside on the shared Windows test machine (medians of 3 runs, 1 January 2027; less is better):
+Beside other programs, timed from outside on the shared Windows test machine (medians of 3 runs, 2 January 2027; less is better):
 
 | What | QtExplorer | File Explorer | Arke 0.15.2 |
 |---|---|---|---|
-| Start with a folder of 20,000 files, until they are visible | **108 ms** | 812 ms | 196 ms |
-| Another folder while it runs, 2,000 files | 93 ms | 760 ms | **65 ms** |
-| Copy 1,000 small files | 588 ms | 3,084 ms | **507 ms** |
-| Delete 500 files to the Recycle Bin | 1,770 ms | 998 ms | **260 ms** |
-| Memory with 20,000 files open | 80 MB | 49 MB | **28 MB** |
-| Processor time until nothing changes any more | 4.3 s | 1.3 s | **0.8 s** |
+| Start with a folder of 20,000 files, until they are visible | **133 ms** | 1,337 ms | 264 ms |
+| Another folder while it runs, 2,000 files | 129 ms (2 runs) | 1,219 ms | **88 ms** |
+| Copy 1,000 small files | **801 ms** | 6,094 ms | 6,632 ms |
+| Delete 500 files to the Recycle Bin | 1,533 ms | 2,078 ms | **521 ms** |
+| Memory with 20,000 files open | 133 MB | 48 MB | **28 MB** |
+| Processor time until nothing changes any more | 24.3 s | 1.9 s | **1.2 s** |
 
-QtExplorer was indexing the drive for the first time in each of these runs, which takes processor time and memory. Deleting has become about a third faster since. A machine without a graphics card says little about a laptop.
+QtExplorer was indexing the drive for the first time in each of these runs, which takes processor time and memory. The machines differ: on a quicker one Arke copied the same files in 507 ms and QtExplorer in 588 ms. A machine without a graphics card says little about a laptop.
 
 To compare it with File Explorer, Arke, Rusty Files and Glint on your own computer, double-click `compare\run-compare.cmd` in the Windows package. [How that works and what it cannot tell](bench/compare/README.md).
 
