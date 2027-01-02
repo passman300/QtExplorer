@@ -49,13 +49,13 @@ struct PaintCounter : QObject {
     int count = 0;
 };
 
-// Two frames. What a turn costs, and not what other programs take, except on Windows.
+// Three frames, for 100,000 files at once. What a turn costs, and not what other programs take, except on Windows.
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 constexpr double kLimitMs = 320;
 #elif defined(Q_OS_WIN)
 constexpr double kLimitMs = 100;
 #else
-constexpr double kLimitMs = 33;
+constexpr double kLimitMs = 50; // 20 to 24 on a quick machine, up to 39 on a shared one
 #endif
 
 class TestWorkspace : public QObject {
