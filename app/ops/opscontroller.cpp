@@ -124,7 +124,7 @@ OpsController::OpsController(QWidget *window) : QObject(window), window_(window)
     ops_ = std::make_unique<qtx::FileOps>(
         [](qtx::Task t) { QMetaObject::invokeMethod(qApp, std::move(t), Qt::QueuedConnection); });
     connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, &OpsController::clipboardChanged);
-    canPaste_ = clipboard::hasFiles(QGuiApplication::clipboard()->mimeData());
+    canPaste_ = clipboard::holdsFiles();
 }
 
 OpsController::~OpsController() = default;
@@ -193,7 +193,7 @@ void OpsController::clipboardChanged()
         const QByteArray mark = clipboard::markOf(now);
         if (pending_ && !mark.isEmpty() && mark == lastMark_)
             return; // news of what we put there before; the next is on its way
-        canPaste_ = clipboard::hasFiles(now);
+        canPaste_ = clipboard::holdsFiles();
         if (!own_.mark.isEmpty() && mark != own_.mark) {
             pending_ = false;
             forgetOwn();
@@ -227,7 +227,7 @@ void OpsController::cut(const QStringList &paths) { put(paths, true); }
 
 void OpsController::paste(const QString &destDir)
 {
-    const clipboard::Files files = own_.mark.isEmpty() ? clipboard::read(QGuiApplication::clipboard()->mimeData()) : own_;
+    const clipboard::Files files = own_.mark.isEmpty() ? clipboard::read() : own_;
     if (!files.paths.isEmpty())
         transfer(files.cut ? OpKind::Move : OpKind::Copy, files, destDir, files.cut);
     else

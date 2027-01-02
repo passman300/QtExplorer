@@ -150,7 +150,7 @@ private Q_SLOTS:
         for (const bool cut : {false, true}) {
             QVERIFY(shellVerb(path, cut ? "cut" : "copy", hwnd()));
             clipboard::Files files;
-            QTRY_VERIFY((files = clipboard::read(QGuiApplication::clipboard()->mimeData())).paths.size() == 1);
+            QVERIFY(QTest::qWaitFor([&] { return (files = clipboard::read()).paths.size() == 1; }));
             QCOMPARE(QDir::toNativeSeparators(files.paths[0]), path);
             QCOMPARE(files.cut, cut);
         }

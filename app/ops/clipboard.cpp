@@ -4,8 +4,15 @@
 #include "view/format.h"
 #include "ops/optext.h"
 
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QMimeData>
+#include <QThread>
 #include <QUrl>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 using namespace Qt::StringLiterals;
 
@@ -142,6 +149,27 @@ Files read(const QMimeData *mime)
         out.cut = (v & kEffectMove) && !(v & kEffectCopy);
     }
 #endif
+    return out;
+}
+
+static bool systemHasFiles() // without opening it
+{
+#ifdef Q_OS_WIN
+    return QGuiApplication::platformName() == "windows"_L1 && IsClipboardFormatAvailable(CF_HDROP);
+#else
+    return false;
+#endif
+}
+
+bool holdsFiles() { return hasFiles(QGuiApplication::clipboard()->mimeData()) || systemHasFiles(); }
+
+Files read()
+{
+    Files out = read(QGuiApplication::clipboard()->mimeData());
+    for (int i = 0; out.paths.isEmpty() && i < 10 && systemHasFiles(); ++i) {
+        QThread::msleep(10);
+        out = read(QGuiApplication::clipboard()->mimeData());
+    }
     return out;
 }
 
