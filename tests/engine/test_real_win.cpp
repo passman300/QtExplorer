@@ -443,6 +443,8 @@ TEST(real_win, mft_agrees_with_the_walk_of_windows)
         return;
     const std::string windows = "C:\\Windows";
     flushVolume('C');
+    using namespace std::chrono;
+    const int64_t begun = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count() - 2000;
     const MftScanResult mft = scanWithHelper(*makeHelperLauncher(helperPath()), {.root = "C:\\"}, {});
     REQUIRE(mft.index);
     const auto start = std::chrono::steady_clock::now();
@@ -450,8 +452,22 @@ TEST(real_win, mft_agrees_with_the_walk_of_windows)
     REQUIRE(walk.index);
     std::printf("  walk of %s: %.0f ms, %llu unreadable\n", windows.c_str(), msSince(start),
                 (unsigned long long)walk.unreadable);
-    const Tree walked = collect(*walk.index, windows);
+    Tree walked = collect(*walk.index, windows);
     Tree scanned = collect(*mft.index, windows);
+    // Windows may update itself between the two. What was written since the scan began, and
+    // what lies in a folder that changed since, says nothing about the scan.
+    std::vector<std::string> changed;
+    for (const auto &[path, e] : walked) {
+        const auto parent = walked.find(path.substr(0, std::min(path.rfind('\\'), path.size())));
+        if (e.mtimeMs >= begun || (parent != walked.end() && parent->second.mtimeMs >= begun))
+            changed.push_back(path);
+    }
+    REQUIRE(changed.size() < walked.size() / 20);
+    for (const std::string &path : changed) {
+        walked.erase(path);
+        scanned.erase(path);
+    }
+    std::printf("  %zu names changed since the scan began\n", changed.size());
     // What lies below a folder that we may not list is only in the MFT.
     size_t unseen = 0;
     for (auto at = scanned.begin(); at != scanned.end();) {

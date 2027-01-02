@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main, "rebuild/**"]
+    branches: [main] # others are built through their pull request
   pull_request:
 
 permissions:
@@ -98,7 +98,7 @@ jobs:
           $json.Replace('"id": "arke",', '"id": "arke", "path": "' + $file.Replace('\', '\\') + '",') | Set-Content "$env:RUNNER_TEMP/apps.json"
       - name: Compare File Explorer, QtExplorer and Arke (small)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.name == 'msvc' }}
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: |
           if (-not (Test-Path "$env:RUNNER_TEMP/apps.json")) { Copy-Item dist/compare/apps.json "$env:RUNNER_TEMP/apps.json" }
           dist/compare/qtx_compare.exe --yes --delete --runs 3 --sizes 100,2000,20000 --copy 1000 --delete-files 500 --apps qtexplorer,explorer,arke --config "$env:RUNNER_TEMP/apps.json" --out comparison

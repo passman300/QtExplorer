@@ -55,6 +55,19 @@ build/bench/qtx_bench list D:\Photos
 build/bench/qtx_bench mft C:\        (Windows only; asks for permission)
 ```
 
+Beside other programs, timed from outside on the shared Windows test machine (medians of 3 runs, 1 January 2027; less is better):
+
+| What | QtExplorer | File Explorer | Arke 0.15.2 |
+|---|---|---|---|
+| Start with a folder of 20,000 files, until they are visible | **108 ms** | 812 ms | 196 ms |
+| Another folder while it runs, 2,000 files | 93 ms | 760 ms | **65 ms** |
+| Copy 1,000 small files | 588 ms | 3,084 ms | **507 ms** |
+| Delete 500 files to the Recycle Bin | 1,770 ms | 998 ms | **260 ms** |
+| Memory with 20,000 files open | 80 MB | 49 MB | **28 MB** |
+| Processor time until nothing changes any more | 4.3 s | 1.3 s | **0.8 s** |
+
+QtExplorer was indexing the drive for the first time in each of these runs, which takes processor time and memory. Deleting has become about a third faster since. A machine without a graphics card says little about a laptop.
+
 To compare it with File Explorer, Arke, Rusty Files and Glint on your own computer, double-click `compare\run-compare.cmd` in the Windows package. [How that works and what it cannot tell](bench/compare/README.md).
 
 ## How it works
